@@ -45,8 +45,9 @@ export async function normalizeOcrTextWithLlm(
 
   const language = input.language ?? "jpn";
   const llm = new ChatOpenAI({
-    model: "gpt-5-nano",
-    reasoning: { effort: "minimal" },
+    model: "gpt-6-luna",
+    // gpt-6-luna は minimal 非対応のため、旧 gpt-5-nano の minimal に最も近い none を使う。
+    reasoning: { effort: "none" },
   });
 
   const prompt = `You clean OCR output for downstream knowledge-graph extraction.

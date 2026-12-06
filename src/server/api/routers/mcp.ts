@@ -245,8 +245,8 @@ export const mcpRouter = createTRPCRouter({
       }
 
       const response = await openai.responses.create({
-        model: "gpt-4.1-nano",
-        temperature: 0.7,
+        model: "gpt-5.6-luna",
+        // gpt-5.6-luna は reasoning モデルのため、非対応の temperature は指定しない。
         tools: [],
         input: `あなたは芸術文化の専門家です。与えられた主題と関連情報に基づいて、簡潔で分かりやすい解説文を生成してください。以下の情報について、200字程度で解説してください。\n\n${context}`,
       });

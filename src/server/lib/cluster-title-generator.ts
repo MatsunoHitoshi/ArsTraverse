@@ -47,7 +47,7 @@ export class ClusterTitleGenerator {
     const {
       maxTokens = 50,
       temperature = 0.3,
-      model = "gpt-4o-mini",
+      model = "gpt-6-luna",
       batchSize = 5, // デフォルトで5つずつ並列処理
       delayBetweenBatches = 1000, // バッチ間で1秒待機
     } = params;
@@ -174,6 +174,8 @@ export class ClusterTitleGenerator {
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
+        // 後継 reasoning モデルは temperature を拒否するため API には渡さない。
+        void temperature;
         const response = await this.openai.chat.completions.create({
           model,
           messages: [
@@ -182,8 +184,8 @@ export class ClusterTitleGenerator {
               content: prompt,
             },
           ],
-          max_tokens: maxTokens,
-          temperature,
+          // 後継 reasoning モデルは max_tokens 非対応のため max_completion_tokens を使う。
+          max_completion_tokens: maxTokens,
         });
 
         const title = response.choices[0]?.message?.content?.trim();
@@ -304,7 +306,7 @@ export class ClusterTitleGenerator {
     return {
       maxTokens: 50,
       temperature: 0.3,
-      model: "gpt-3.5-turbo",
+      model: "gpt-5.6-terra",
       batchSize: 5,
       delayBetweenBatches: 1000,
     };

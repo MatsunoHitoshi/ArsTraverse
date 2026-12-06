@@ -30,8 +30,10 @@ export class LangChainExtractor implements Extractor {
       console.log(`Starting extraction for file: ${localFilePath}`);
       const llm = new ChatOpenAI({
         temperature: 0.1, // より低い温度で一貫性を向上
-        model: "gpt-4o",
-        maxTokens: 16000, // より多くのトークンで詳細な抽出を可能にする
+        model: "gpt-6-luna",
+        // gpt-6-luna は reasoning モデルのため maxCompletionTokens と effort=none が必要。
+        maxCompletionTokens: 16000, // より多くのトークンで詳細な抽出を可能にする
+        reasoning: { effort: "none" },
       });
 
       const mappingPrompt = buildMappingPrompt(customMappingRules);
