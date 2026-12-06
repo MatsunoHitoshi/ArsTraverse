@@ -39,9 +39,18 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 | `GET`    | `/api/external/me`                       | 認証ユーザー情報                          |
 | `GET`    | `/api/external/workspaces`               | `source` 単位の一覧、または 1 件取得      |
 | `PUT`    | `/api/external/workspaces`               | `source` + `sourceKey` による upsert      |
-| `GET`    | `/api/external/workspaces/history`       | 執筆履歴一覧                              |
-| `POST`   | `/api/external/workspaces/history`       | 履歴から本文を復元                        |
+| `DELETE` | `/api/external/workspaces`               | 論理削除（`isDeleted: true`）              |
+| `GET`    | `/api/external/workspaces/history`       | 執筆履歴一覧（差分プレビュー向け）          |
+| `POST`   | `/api/external/workspaces/history`       | 履歴から本文・グラフを復元                |
 | `POST`   | `/api/external/workspaces/collaborators` | **所有者のみ** collaborator 追加            |
+| `GET`    | `/api/external/workspaces/usage-log`     | 利用ログ（テキスト差分 + グラフイベント） |
+| `GET`    | `/api/external/workspaces/usage-log-all` | 複数 `source` 横断ログ（カーソルページング） |
+| `GET`    | `/api/external/workspaces/usage-activity` | アクティビティ時系列（SOS ダッシュボード向け） |
+| `GET`    | `/api/external/workspaces/curation-history` | グラフ整備履歴一覧（SOS source 固定）   |
+| `POST`   | `/api/external/workspaces/curation-history` | 整備履歴の一括取り消し（最新保存のみ）   |
+| `GET`    | `/api/external/drive/browse`             | Drive フォルダ 1 段の子要素一覧           |
+| `GET`    | `/api/external/drive/files`              | フォルダ内の画像ファイル一覧（再帰）      |
+| `GET`    | `/api/external/drive/files/{fileId}/content` | 画像バイナリ（`image/*` のみ）        |
 
 ## GET `/api/external/me`
 
@@ -117,6 +126,7 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 | `status`             | 任意 | `WorkspaceStatus` 列挙値                                     |
 | `changeDescription`  | 任意 | 履歴に残す変更説明（既定: 「内容を更新しました」）           |
 | `recordHistory`      | 任意 | `false` で履歴記録をスキップ（既定: `true`）               |
+| `forceHistory`       | 任意 | `true` で 30 秒スロットルを無視して履歴を即時記録          |
 
 ### レスポンス
 
@@ -130,6 +140,17 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 | ---- | ------------------------------------------------------------ |
 | 400  | `source` / `sourceKey` 欠落                                  |
 | 401  | トークン・セッション無効。認証済みなら所有者でなくても更新できる |
+
+## DELETE `/api/external/workspaces`
+
+### クエリパラメータ
+
+| パラメータ  | 必須 | 説明             |
+| ----------- | ---- | ---------------- |
+| `source`    | はい | 外部アプリ識別子 |
+| `sourceKey` | はい | アプリ内一意キー |
+
+認証済みユーザーが論理削除する。該当なしは `404`。成功時は `{ "ok": true }`。同一キーで再度 `PUT` すれば復活できる。
 
 ## GET `/api/external/workspaces/history`
 
@@ -315,13 +336,188 @@ curl -s -X POST "$BASE/api/external/workspaces/collaborators" \
 4. `redirect_uri?token=...&expires_at=...&state=...` でトークン受取
 5. 以降、上記 REST を `Authorization: Bearer` で呼び出す
 
+## GET `/api/external/workspaces/usage-log`
+
+SOS 等が「誰が・いつ・何を書き／グラフに足したか」をタイムライン表示するための API。`GET .../history` より **イベント列（`graphEvents`）** と **合成エントリ** を重視する。
+
+### クエリパラメータ
+
+| パラメータ    | 必須 | 説明 |
+| ------------- | ---- | ---- |
+| `workspaceId` | はい | 対象 Workspace |
+| `take`        | 任意 | 最大件数（1〜500、既定 500） |
+| `historyId`   | 任意 | 指定時は当該版のライブグラフ JSON のみ `{ "currentGraph": ... }` を返す |
+
+`historyId` の特殊値:
+
+| ID | 意味 |
+| -- | ---- |
+| `unrecorded:workspace` | 現在の Workspace 上のライブグラフ |
+| `unrecorded:{olderId}:{newerId}` | 2 件の履歴の間にスロットルで吸収された変更区間のグラフ（`newer.previousGraph`） |
+
+### レスポンス（一覧）
+
+```json
+{
+  "truncated": false,
+  "histories": [
+    {
+      "id": "clhist...",
+      "workspaceId": "clxxx...",
+      "changeDescription": "内容を更新しました",
+      "previousText": "旧段落",
+      "currentText": "新段落",
+      "graphEvents": [
+        {
+          "kind": "node",
+          "change": "added",
+          "origin": "image",
+          "id": "n1",
+          "name": "参考画像からの下書き",
+          "label": "Concept"
+        }
+      ],
+      "createdAt": "2026-08-31T12:30:00.000Z",
+      "changedBy": { "id": "...", "name": "...", "image": "..." }
+    }
+  ]
+}
+```
+
+- **`graphEvents`** — 前後の `previousGraph` / `currentGraph` から分類。`origin` は `sketch` \| `manual` \| `llm` \| `image` \| `unknown`（画像ストック由来は `properties.graphSource === "image"`）。
+- **合成エントリ** — 直近保存と現状の差分、履歴間の未記録ギャップを仮想 ID で挿入する（`changedBy.id === "unrecorded"` 等）。説明文は `いまの保存にあって、直前の履歴に無い変更です` / `履歴の間隔に残っていた変更です`。
+
+## GET `/api/external/workspaces/usage-log-all`
+
+複数 `source` にまたがる利用ログを **古い方向へカーソルページング** する。エクスポートやバッチ分析向け。
+
+### クエリパラメータ
+
+| パラメータ          | 必須 | 説明 |
+| ------------------- | ---- | ---- |
+| `sources`           | はい | カンマ区切り（例: `sos,sos-research`） |
+| `take`              | 任意 | 1〜5000（既定 2000） |
+| `beforeCreatedAt`   | 任意 | 前ページの `nextBefore.createdAt`（カーソル） |
+| `beforeId`          | 任意 | 前ページの `nextBefore.id`（両方セットで指定） |
+
+`beforeCreatedAt` と `beforeId` は片方だけでは `400`。
+
+### レスポンス
+
+```json
+{
+  "truncated": true,
+  "nextBefore": { "createdAt": "2026-08-01T00:00:00.000Z", "id": "clhist..." },
+  "histories": [
+    {
+      "id": "clhist...",
+      "workspaceId": "clxxx...",
+      "source": "sos-research",
+      "sourceKey": "article-42",
+      "title": "記事タイトル",
+      "previousText": "...",
+      "currentText": "...",
+      "graphEvents": [],
+      "createdAt": "...",
+      "changedBy": { "id": "...", "name": "...", "image": "..." }
+    }
+  ]
+}
+```
+
+**制約:** DB に保存された `WritingHistory` 行だけを返す。`usage-log` のような「現状との差分」「履歴ギャップ」の合成は行わない（ページ境界で欠けないようにするため）。
+
+## GET `/api/external/workspaces/usage-activity`
+
+`source` 配下の全 Workspace を走査し、テキスト追加量・グラフ追加イベントがあった保存を時系列の **ポイント** にまとめる。既定 `source` は `sos-research`。
+
+### クエリパラメータ
+
+| パラメータ | 必須 | 説明 |
+| ---------- | ---- | ---- |
+| `source`   | 任意 | 未指定時 `sos-research` |
+
+### レスポンス
+
+```json
+{
+  "truncated": false,
+  "points": [
+    {
+      "at": "2026-08-31T12:30:00.000Z",
+      "slug": "article-42",
+      "title": "記事タイトル",
+      "manual": 0,
+      "sketch": 1,
+      "image": 0,
+      "promoted": 0,
+      "llm": 0,
+      "unknown": 0,
+      "textAdded": 120
+    }
+  ]
+}
+```
+
+各 `manual` / `sketch` / `image` / `promoted` / `llm` / `unknown` は、その保存で **追加された** グラフ要素の件数（`graphEvents` の `change === "added"` または `promoted`）。
+
+`changedBy` はプライバシー上まとめて匿名（内部 ID `activity`）。
+
+## GET / POST `/api/external/workspaces/curation-history`
+
+変更説明が **`グラフ整備` で始まる** 履歴だけを、SOS 研究用 `source` に限定して列挙・取り消す。
+
+| 固定 `sources` | 用途 |
+| -------------- | ---- |
+| `sos-research` | 研究記事 Workspace |
+| `sos-research-concept` | 概念 Workspace |
+
+### GET
+
+`{ "histories": [ CurationHistoryItem, ... ] }`（最大 80 件、`take` はサービス層で 1〜200 にクランプ可能）。各項目に `graphSummary`・`latestHistoryId`（当 Workspace の最新保存）を含む。
+
+### POST 取り消し
+
+```json
+{ "historyIds": ["clhist...", "clhist2..."] }
+```
+
+- 対象は整備履歴のみ。それ以外は `409`（`整備以外の履歴は取り消せません`）。
+- 指定 ID は **いずれも各 Workspace の最新履歴であること**（その後に別保存があると `409`）。
+- 複数 ID は Workspace ごとにまとめ、最も古い整備行の `previousGraph` へ巻き戻す（concept redirect は `splitConceptRedirectSnapshot` で復元）。
+
+成功: `{ "undone": 2 }`
+
+## 外部 Google Drive API
+
+認証ユーザーの **個人 OAuth 連携**（TopicSpace リポジトリ UI と同じトークン）を使う。未連携は `409` と `connected: false`。
+
+| パス | 説明 |
+| ---- | ---- |
+| `GET /api/external/drive/browse` | `within`（ルートフォルダ ID）必須。`folderId` 未指定時は `within` の直下を一覧。`fileId` 指定時はそのファイルが `within` 配下か `{ connected, inside }` のみ |
+| `GET /api/external/drive/files?folderId=` | 画像 MIME のみ。サブフォルダ 1 段まで再帰（`listDriveImageFilesInFolder`） |
+| `GET /api/external/drive/files/{fileId}/content` | 画像バイナリ（`Content-Type` は Drive の MIME、`Cache-Control: private, max-age=3600`） |
+
+`browse` のフォルダ外指定は `404`。画像以外の content 取得は `400`。
+
+Drive 連携手順の背景は [TopicSpace Google Drive 同期](./topic-space-drive-sync.md) を参照。
+
 ## 関連ファイル
 
 - `src/app/api/external/me/route.ts`
 - `src/app/api/external/workspaces/route.ts`
 - `src/app/api/external/workspaces/history/route.ts`
+- `src/app/api/external/workspaces/usage-log/route.ts`
+- `src/app/api/external/workspaces/usage-log-all/route.ts`
+- `src/app/api/external/workspaces/usage-activity/route.ts`
+- `src/app/api/external/workspaces/curation-history/route.ts`
 - `src/app/api/external/workspaces/collaborators/route.ts`
-- `src/server/services/workspace/external-workspace.ts` — upsert・履歴・collaborator
+- `src/app/api/external/drive/browse/route.ts`
+- `src/app/api/external/drive/files/route.ts`
+- `src/app/api/external/drive/files/[fileId]/content/route.ts`
+- `src/server/services/workspace/external-workspace.ts` — upsert・利用ログ・整備取り消し
+- `src/server/services/workspace/usage-log-entries.ts` — 合成利用ログエントリ
+- `src/server/services/workspace/workspace-graph-history.ts` — `graphEvents` / `origin`
 - `src/server/services/workspace/writing-history.ts` — 履歴スロットル・プレビュー
 - `src/server/services/workspace/resolve-external-auth.ts` — 認証解決
 - `src/server/api/routers/workspace.ts` — tRPC `upsertBySource` 等
