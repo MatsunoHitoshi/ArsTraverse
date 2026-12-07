@@ -674,7 +674,7 @@ export const workspaceRouter = createTRPCRouter({
       let response;
       try {
         response = await openai.responses.create({
-          model: "gpt-5.6-luna",
+          model: "gpt-6-luna",
           tools: topicSpaceTools,
           input: isDeepMode
             ? getTextCompletionDeepPrompt(ctx.locale, {
@@ -695,7 +695,7 @@ export const workspaceRouter = createTRPCRouter({
         );
         // MCPツールが失敗した場合は基本的なテキスト補完にフォールバック
         response = await openai.responses.create({
-          model: "gpt-5.6-luna",
+          model: "gpt-6-luna",
           input: getTextCompletionFallbackPrompt(ctx.locale, baseText),
         });
       }
@@ -756,7 +756,7 @@ export const workspaceRouter = createTRPCRouter({
       let response;
       try {
         response = await openai.responses.create({
-          model: "gpt-5.6-luna",
+          model: "gpt-6-luna",
           input: getTextCompletionWithGraphPrompt(ctx.locale, {
             baseText,
             graphContextText,
@@ -765,7 +765,7 @@ export const workspaceRouter = createTRPCRouter({
       } catch (error) {
         // フォールバック
         response = await openai.responses.create({
-          model: "gpt-5.6-luna",
+          model: "gpt-6-luna",
           input: getTextCompletionWithGraphFallbackPrompt(ctx.locale, {
             baseText,
             graphContextText,

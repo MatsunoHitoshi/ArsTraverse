@@ -306,7 +306,7 @@ export class ClusterTitleGenerator {
     return {
       maxTokens: 50,
       temperature: 0.3,
-      model: "gpt-5.6-terra",
+      model: "gpt-6-luna",
       batchSize: 5,
       delayBetweenBatches: 1000,
     };

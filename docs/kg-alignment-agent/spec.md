@@ -95,7 +95,7 @@ TopicSpace 知識グラフの品質を改善する。第1版では次を対象�
 | 用途 | モデル |
 |------|--------|
 | AlignmentPlan 生成 | **`gpt-6-luna`**（デフォルト） |
-| `--with-context` 時の MCP 文脈 | `gpt-5.6-luna`（サーバー側既存） |
+| `--with-context` 時の MCP 文脈 | `gpt-6-luna`（サーバー側既存） |
 | オーケストレータ | なし |
 
 環境変数 `ALIGNMENT_AGENT_MODEL` または `--model` で上書き可能。

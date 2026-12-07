@@ -36,7 +36,7 @@ sequenceDiagram
 
     UI->>TRPC: graphData, startId, endId
     TRPC->>TRPC: リレーション → context 文字列
-    TRPC->>OAI: assistants.create (gpt-5.6-luna)
+    TRPC->>OAI: assistants.create (gpt-6-luna)
     TRPC->>OAI: threads.create + user message
     TRPC->>OAI: runs.create(stream: true)
     loop thread.message.delta
@@ -49,8 +49,8 @@ sequenceDiagram
 | Assistant 名 | 記事執筆アシスタント | 同左 |
 | 指示 | 文脈からわかる情報のみ使用 | 同左 + アウトラインのみ出力 |
 | ユーザーメッセージ | 「{start}」と「{end}」の関係解説 | 同上 + アウトライン作成 |
-| モデル | `gpt-5.6-luna` | 同左 |
-| temperature | 1.0 | 1.0 |
+| モデル | `gpt-6-luna` | 同左 |
+| temperature | 未指定（reasoning モデルのため） | 同左 |
 
 ### ストリーミング yield 形式
 
