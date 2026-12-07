@@ -25,6 +25,11 @@ export async function GET(request: NextRequest) {
 
   const takeParam = request.nextUrl.searchParams.get("take");
   const take = takeParam ? Number(takeParam) : undefined;
+  const sinceRaw = request.nextUrl.searchParams.get("since")?.trim();
+  const since = sinceRaw ? new Date(sinceRaw) : null;
+  if (sinceRaw && !Number.isFinite(since?.getTime())) {
+    return NextResponse.json({ error: "since is invalid" }, { status: 400 });
+  }
   try {
     const before = parseUsageLogAllCursor({
       createdAt: request.nextUrl.searchParams.get("beforeCreatedAt"),
@@ -36,6 +41,7 @@ export async function GET(request: NextRequest) {
       sources,
       take: Number.isFinite(take) ? take : undefined,
       before,
+      since,
     });
     return NextResponse.json(log);
   } catch (error) {

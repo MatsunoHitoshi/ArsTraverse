@@ -3,6 +3,9 @@ import {
   defaultWritingHistoryDescription,
   liveGraphsEqual,
 } from "./workspace-graph-history";
+import {
+  type ActivityBaseline,
+} from "./activity-read-model";
 
 export const DEFAULT_WRITING_HISTORY_INTERVAL_MS = 30_000;
 
@@ -93,7 +96,13 @@ export async function recordWritingHistoryIfNeeded(input: {
   changeDescription?: string;
   force?: boolean;
   intervalMs?: number;
-}): Promise<{ recorded: boolean; historyId?: string }> {
+  /** 直前の履歴時点の索引。無いときは、先行する履歴があると件数を埋めない。 */
+  baseline?: ActivityBaseline | null;
+}): Promise<{
+  recorded: boolean;
+  historyId?: string;
+  nextBaseline: ActivityBaseline | null;
+}> {
   const latest = await input.db.writingHistory.findFirst({
     where: { workspaceId: input.workspaceId },
     orderBy: { createdAt: "desc" },
@@ -121,9 +130,18 @@ export async function recordWritingHistoryIfNeeded(input: {
   });
 
   if (!shouldRecord) {
-    return { recorded: false };
+    return { recorded: false, nextBaseline: input.baseline ?? null };
   }
 
+  const { buildHistoryStoredFields } = await import("./activity-read-model");
+  const stored = buildHistoryStoredFields({
+    baseline: input.baseline ?? null,
+    hadPriorHistory: Boolean(latest),
+    previousContent: input.previousContent,
+    previousGraph: input.previousGraph,
+    currentContent: input.currentContent,
+    currentGraph: input.currentGraph,
+  });
   const history = await input.db.writingHistory.create({
     data: {
       workspaceId: input.workspaceId,
@@ -139,11 +157,20 @@ export async function recordWritingHistoryIfNeeded(input: {
         input.changeDescription ??
         defaultWritingHistoryDescription({ contentChanged, graphChanged }),
       changedById: input.changedById,
+      activityCounts:
+        (stored.activityCounts as Prisma.InputJsonValue) ?? undefined,
+      gapActivityCounts:
+        (stored.gapActivityCounts as Prisma.InputJsonValue) ?? undefined,
+      usageSnapshot: stored.usageSnapshot as Prisma.InputJsonValue,
     },
     select: { id: true },
   });
 
-  return { recorded: true, historyId: history.id };
+  return {
+    recorded: true,
+    historyId: history.id,
+    nextBaseline: stored.nextBaseline,
+  };
 }
 
 export type WritingHistorySnapshotSource = {

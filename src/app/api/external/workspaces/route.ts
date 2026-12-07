@@ -5,9 +5,13 @@ import { resolveExternalWorkspaceUser } from "@/server/services/workspace/resolv
 import {
   deleteWorkspaceBySource,
   getWorkspaceBySourceKey,
-  listWorkspacesBySource,
   upsertWorkspaceBySource,
+  WorkspaceWriteConflictError,
 } from "@/server/services/workspace/external-workspace";
+import {
+  readCachedWorkspacesBySource,
+  revalidateExternalWorkspace,
+} from "@/server/services/workspace/workspace-cache";
 
 export async function GET(request: NextRequest) {
   const auth = await resolveExternalWorkspaceUser(request);
@@ -37,11 +41,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ workspace });
   }
 
-  const workspaces = await listWorkspacesBySource({
-    db,
-    source,
-    userId: auth.userId,
-  });
+  const workspaces = await readCachedWorkspacesBySource(source);
   return NextResponse.json({ workspaces });
 }
 
@@ -62,6 +62,8 @@ export async function PUT(request: NextRequest) {
     changeDescription?: string;
     recordHistory?: boolean;
     forceHistory?: boolean;
+    expectedUpdatedAt?: string;
+    response?: string;
   };
 
   const source = body.source?.trim();
@@ -87,12 +89,35 @@ export async function PUT(request: NextRequest) {
       changeDescription: body.changeDescription,
       recordHistory: body.recordHistory,
       forceHistory: body.forceHistory,
+      expectedUpdatedAt: body.expectedUpdatedAt,
+      responseMode: body.response === "ack" ? "ack" : "full",
     });
+    revalidateExternalWorkspace(source);
+    if (body.response === "ack") {
+      return NextResponse.json({
+        workspace: {
+          id: workspace.id,
+          source: workspace.source,
+          sourceKey: workspace.sourceKey,
+          updatedAt: workspace.updatedAt,
+        },
+      });
+    }
     return NextResponse.json({ workspace });
   } catch (error) {
+    if (error instanceof WorkspaceWriteConflictError) {
+      return NextResponse.json(
+        { error: error.message, workspace: error.workspace },
+        { status: 409 },
+      );
+    }
     const message =
       error instanceof Error ? error.message : "Failed to upsert workspace";
-    const status = message.includes("access denied") ? 403 : 500;
+    const status = message.includes("expectedUpdatedAt")
+      ? 400
+      : message.includes("access denied")
+        ? 403
+        : 500;
     return NextResponse.json({ error: message }, { status });
   }
 }
@@ -122,6 +147,7 @@ export async function DELETE(request: NextRequest) {
     if (!result.deleted) {
       return NextResponse.json({ error: "not found" }, { status: 404 });
     }
+    revalidateExternalWorkspace(source);
     return NextResponse.json({ ok: true });
   } catch (error) {
     const message =
