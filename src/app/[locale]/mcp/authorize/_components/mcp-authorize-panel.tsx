@@ -3,12 +3,17 @@
 import { signIn } from "next-auth/react";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState, useTransition } from "react";
+import { Link } from "i18n/navigation";
 import type { Locale } from "i18n/routing";
 import { issueMcpAccessToken } from "../actions";
 import {
+  DEFAULT_MCP_TOKEN_TTL,
+  MCP_TOKEN_TTL_OPTIONS,
   PLATFORM_MCP_SCOPE,
+  isMcpTokenTtlOption,
   resolveInitialScopeSelection,
   type IssueMcpTokenResult,
+  type McpTokenTtlOption,
 } from "../types";
 
 type TopicSpaceOption = {
@@ -52,8 +57,16 @@ export function McpAuthorizePanel({
       topicSpaces.map((space) => space.id),
     ),
   );
+  const [ttl, setTtl] = useState<McpTokenTtlOption>(DEFAULT_MCP_TOKEN_TTL);
   const [result, setResult] = useState<IssueMcpTokenResult | null>(null);
   const [isPending, startTransition] = useTransition();
+  const dateLocale = locale === "ja" ? "ja-JP" : "en-US";
+  const ttlLabels: Record<McpTokenTtlOption, string> = {
+    "30": t("ttlOption30"),
+    "90": t("ttlOption90"),
+    "365": t("ttlOption365"),
+    never: t("ttlOptionNever"),
+  };
 
   useEffect(() => {
     if (result?.ok && result.redirectUrl) {
@@ -124,9 +137,9 @@ export function McpAuthorizePanel({
           <br />
           {t("expiresAtLabel")}:{" "}
           <span className="text-white">
-            {new Date(result.expiresAt).toLocaleString(
-              locale === "ja" ? "ja-JP" : "en-US",
-            )}
+            {result.expiresAt
+              ? new Date(result.expiresAt).toLocaleString(dateLocale)
+              : t("expiresNever")}
           </span>
         </p>
 
@@ -157,6 +170,14 @@ export function McpAuthorizePanel({
         <p className="mt-6 text-xs leading-relaxed text-slate-400">
           {t("tokenSecurityNote")}
         </p>
+        <p className="mt-4 text-center text-xs text-slate-400">
+          <Link
+            href="/account#mcp-tokens"
+            className="underline hover:text-slate-200"
+          >
+            {t("manageTokens")}
+          </Link>
+        </p>
       </div>
     );
   }
@@ -184,6 +205,7 @@ export function McpAuthorizePanel({
               redirectUri: redirectUri || undefined,
               state: oauthState || undefined,
               responseMode,
+              ttl,
             });
             setResult(issued);
           });
@@ -233,6 +255,38 @@ export function McpAuthorizePanel({
           </p>
         </div>
 
+        <div>
+          <label
+            htmlFor="mcp-ttl"
+            className="block text-xs font-medium uppercase tracking-wide text-slate-400"
+          >
+            {t("ttlLabel")}
+          </label>
+          <select
+            id="mcp-ttl"
+            required
+            value={ttl}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (isMcpTokenTtlOption(next)) {
+                setTtl(next);
+              }
+            }}
+            className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-white"
+          >
+            {MCP_TOKEN_TTL_OPTIONS.map((option) => (
+              <option key={option} value={option}>
+                {ttlLabels[option]}
+              </option>
+            ))}
+          </select>
+          {ttl === "never" ? (
+            <p className="mt-2 text-xs leading-relaxed text-amber-300/90">
+              {t("ttlNeverWarning")}
+            </p>
+          ) : null}
+        </div>
+
         {result && !result.ok && (
           <p className="text-sm text-red-400">{result.error}</p>
         )}
@@ -244,6 +298,14 @@ export function McpAuthorizePanel({
         >
           {isPending ? t("issuing") : t("issueToken")}
         </button>
+        <p className="text-center text-xs text-slate-400">
+          <Link
+            href="/account#mcp-tokens"
+            className="underline hover:text-slate-200"
+          >
+            {t("manageTokens")}
+          </Link>
+        </p>
       </form>
     </div>
   );

@@ -4,8 +4,12 @@ import { db } from "@/server/db";
 import type { McpDraftHandlerCtx } from "@/server/mcp/graph-edit-draft-handlers";
 import {
   isTopicSpaceAllowedByAccessToken,
-  verifyMcpAccessToken,
+  resolveMcpAccessTokenAuthorization,
 } from "@/server/mcp/mcp-access-token";
+import {
+  lookupRecordedMcpAccessToken,
+  noteMcpAccessTokenUsed,
+} from "@/server/mcp/mcp-access-token-revocation";
 
 export type McpAuthMethod = "access_token" | "session" | "none";
 
@@ -41,26 +45,36 @@ async function resolveUserAuthTokenFromUserId(
   return account?.id_token ?? null;
 }
 
-async function resolveAccessTokenAuth(
+async function resolveBearerAccessToken(
   bearerToken: string,
   request: NextRequest,
-  topicSpaceId: string,
+  topicSpaceId: string | null,
 ): Promise<
   | { ok: true; auth: McpAuthContext; draftCtx: McpDraftHandlerCtx }
   | { ok: false; status: number; message: string }
-  | null
 > {
-  const payload = verifyMcpAccessToken(bearerToken);
-  if (!payload) {
-    return null;
+  const authorized = await resolveMcpAccessTokenAuthorization(
+    bearerToken,
+    lookupRecordedMcpAccessToken,
+  );
+  if (!authorized.ok) {
+    return authorized;
   }
 
-  if (!isTopicSpaceAllowedByAccessToken(payload, topicSpaceId)) {
+  const payload = authorized.payload;
+  if (
+    topicSpaceId &&
+    !isTopicSpaceAllowedByAccessToken(payload, topicSpaceId)
+  ) {
     return {
       ok: false,
       status: 403,
       message: "This access token is not authorized for this TopicSpace",
     };
+  }
+
+  if (payload.jti) {
+    noteMcpAccessTokenUsed(payload.jti);
   }
 
   const userAuthToken = await resolveUserAuthTokenFromUserId(
@@ -98,42 +112,7 @@ export async function resolveMcpAuth(
   const bearerToken = parseBearerToken(request.headers.get("Authorization"));
 
   if (bearerToken) {
-    if (topicSpaceId) {
-      const accessTokenResult = await resolveAccessTokenAuth(
-        bearerToken,
-        request,
-        topicSpaceId,
-      );
-      if (accessTokenResult?.ok) {
-        return accessTokenResult;
-      }
-      if (accessTokenResult && !accessTokenResult.ok) {
-        return accessTokenResult;
-      }
-    } else {
-      const payload = verifyMcpAccessToken(bearerToken);
-      if (payload) {
-        const userAuthToken = await resolveUserAuthTokenFromUserId(
-          payload.sub,
-          request,
-        );
-        return {
-          ok: true,
-          auth: {
-            userId: payload.sub,
-            userAuthToken,
-            authMethod: "access_token",
-          },
-          draftCtx: { db, userId: payload.sub },
-        };
-      }
-    }
-
-    return {
-      ok: false,
-      status: 401,
-      message: "Invalid MCP bearer token",
-    };
+    return resolveBearerAccessToken(bearerToken, request, topicSpaceId);
   }
 
   const session = await getServerAuthSession();

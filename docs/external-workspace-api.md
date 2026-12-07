@@ -312,7 +312,7 @@ curl -s -X POST "$BASE/api/external/workspaces/collaborators" \
 1. ArsTraverse `.env` に `EXTERNAL_OAUTH_REDIRECT_URIS` を設定
 2. ユーザーを `/mcp/authorize?client=...&redirect_uri=...&state=...` にリダイレクト
 3. Google ログイン → 「アクセスを許可」
-4. `redirect_uri?token=...&expires_at=...&state=...` でトークン受取
+4. 期限のあるトークンは `redirect_uri?token=...&expires_at=...&state=...` で受け取る。無期限のときは `expires_at` を付けない
 5. 以降、上記 REST を `Authorization: Bearer` で呼び出す
 
 ## 関連ファイル

@@ -82,6 +82,7 @@ model User {
   proposalComments     ProposalComment[]
 
   googleDriveConnection UserGoogleDriveConnection?
+  mcpAccessTokens       McpAccessToken[]
   configuredDriveSyncs  TopicSpaceDriveSync[] @relation("DriveSyncConfiguredBy")
   pdfExtractionJobs     PdfExtractionJob[]
   kgExtractionJobs      KgExtractionJob[]
@@ -355,6 +356,24 @@ model UserGoogleDriveConnection {
   updatedAt    DateTime  @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// MCP アクセストークンの台帳。トークン文字列そのものは保存しない。id は署名ペイロードの jti。
+model McpAccessToken {
+  id            String    @id
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientName    String
+  /// "platform" または "topic_space"
+  scope         String
+  topicSpaceIds String[]  @default([])
+  issuedAt      DateTime  @default(now())
+  /// null は無期限
+  expiresAt     DateTime?
+  revokedAt     DateTime?
+  lastUsedAt    DateTime?
+
+  @@index([userId, issuedAt])
 }
 
 model TopicSpaceDocumentEdgeProvenance {

@@ -49,7 +49,12 @@ Drive 連携済みリポジトリでは、4. `sync_topic_space_drive_folder` で
 3. **アクセス範囲**を選ぶ:
    - **プラットフォーム** — 議事録取り込み・TopicSpace 新規作成（TopicSpace が未作成でも可）
    - **TopicSpace** — グラフ検索・ドラフト編集（管理者権限が必要）
-4. 「アクセスを許可」→ 表示された Bearer トークンをクライアント側に保存
+4. **有効期限**を選ぶ。既定は 90 日。無期限も選べる。無期限は漏れると失効するまで有効なので、サーバに置くトークンに限る
+5. 「アクセスを許可」→ 表示された Bearer トークンをクライアント側に保存
+
+発行したトークンは台帳に残る。トークン文字列そのものは保存しない。アカウント設定（`/account`）の「MCP アクセストークン」から一覧を見て、一本ずつ失効できる。失効は各サーバプロセスのキャッシュが切れるまで最大 60 秒かかることがある。
+
+この台帳より前に発行したトークン（`jti` を持たない `mcp1`）は一覧に出ない。署名と期限が有効なあいだは、今までどおり使える。
 
 ```
 # 初回取り込み（TopicSpace 未作成でも可）
@@ -62,7 +67,7 @@ http://localhost:3000/mcp/authorize?client=client-name&topic_space_id=YOUR_TOPIC
 http://localhost:3000/mcp/authorize?client=client-name&redirect_uri=http%3A%2F%2Flocalhost%3A3001%2Fapi%2Fauth%2Fars-traverse%2Fcallback&state=RANDOM_STATE
 ```
 
-成功時、`redirect_uri` が指定されていれば `redirect_uri?token=...&expires_at=...&state=...` へリダイレクトします（`response_mode=query`、既定）。コピー UI は `redirect_uri` 未指定時のみ表示されます。
+成功時、`redirect_uri` が指定されていればリダイレクトします（`response_mode=query`、既定）。期限のあるトークンは `redirect_uri?token=...&expires_at=...&state=...` です。無期限のときは `expires_at` を付けません。コピー UI は `redirect_uri` 未指定時のみ表示されます。設定 JSON の `expiresAt` は、期限があれば ISO 8601、無期限なら `null` です。
 
 ### 外部 OAuth リダイレクト（Web アプリ連携）
 
@@ -78,7 +83,7 @@ EXTERNAL_OAUTH_REDIRECT_URIS=http://localhost:3001/api/auth/ars-traverse/callbac
 | `state`         | CSRF 用。発行元が生成し、コールバックで検証    |
 | `response_mode` | `query` のみ（既定）。トークンをクエリで返す   |
 
-トークンは `NEXTAUTH_SECRET` で署名された MCP アクセストークン（既定有効期限 90 日）です。発行ユーザー本人として操作できます。
+トークンは `NEXTAUTH_SECRET` で署名された MCP アクセストークンです。既定の有効期限は 90 日で、無期限も発行できます。発行ユーザー本人として操作できます。無期限を含む、台帳に記録したトークンはアカウント設定から失効できます。
 
 クライアント側には、発行したトークンを **各自の `.env.local`** に保存します。
 
@@ -133,7 +138,7 @@ npm run kg:align -- --topic-space-id=YOUR_TOPIC_SPACE_ID --dry-run
 
 | HTTP | 意味                                                          |
 | ---- | ------------------------------------------------------------- |
-| 401  | Bearer トークンが無効または期限切れ                           |
+| 401  | Bearer トークンが無効、期限切れ、または失効済み               |
 | 403  | トークンが当該 TopicSpace を許可していない                    |
 | 500  | サーバー側 `NEXTAUTH_SECRET` 未設定（トークン発行・検証不可） |
 
@@ -141,7 +146,9 @@ npm run kg:align -- --topic-space-id=YOUR_TOPIC_SPACE_ID --dry-run
 
 - `src/app/api/mcp/route.ts` — プラットフォーム MCP（ドキュメント・TopicSpace 作成）
 - `src/app/mcp/authorize/page.tsx` — ブラウザ認証 UI（外部 OAuth `redirect_uri` 対応）
+- `src/app/_components/account/mcp-access-tokens.tsx` — 発行済みトークンの一覧と失効
 - `src/server/mcp/external-oauth-redirect.ts` — リダイレクト URI 許可リスト検証
 - `src/server/mcp/mcp-access-token.ts` — トークン発行・検証
+- `src/server/mcp/mcp-access-token-revocation.ts` — 失効照合の短いキャッシュ
 - `src/server/mcp/resolve-mcp-auth.ts` — 認証解決
 - `src/app/api/topic-spaces/[id]/mcp/route.ts` — MCP エンドポイント
