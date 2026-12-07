@@ -66,7 +66,7 @@ flowchart LR
 
 | 手続き | モデル | 説明 |
 |--------|--------|------|
-| `textCompletion` | `gpt-4.1-nano`（OpenAI Responses API） | 執筆中テキストの続き生成 |
+| `textCompletion` | `gpt-6-luna`（OpenAI Responses API） | 執筆中テキストの続き生成 |
 | `textCompletionWithGraph` | 同上 | クライアント送信の部分グラフをコンテキストに使用 |
 
 #### textCompletion のモード

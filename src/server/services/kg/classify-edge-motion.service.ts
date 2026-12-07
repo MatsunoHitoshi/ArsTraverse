@@ -106,7 +106,9 @@ export async function classifyEdgeMotion(
   if (uncachedEdges.length > 0) {
     const llm = new ChatOpenAI({
       temperature: 0,
-      model: "gpt-4o-mini",
+      model: "gpt-6-luna",
+      // gpt-6-luna は reasoning モデル。temperature を使うには effort を none にする必要がある。
+      reasoning: { effort: "none" },
     });
 
     const predicateBatches = buildUniquePredicateBatches(uncachedEdges);

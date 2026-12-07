@@ -164,8 +164,10 @@ export const extractionProcedures = {
       try {
         const llm = new ChatOpenAI({
           temperature: 0.0,
-          model: "gpt-4o-mini",
-          maxTokens: 2000,
+          model: "gpt-6-luna",
+          // gpt-6-luna は reasoning モデルのため maxCompletionTokens と effort=none が必要。
+          maxCompletionTokens: 2000,
+          reasoning: { effort: "none" },
         });
 
         const prompt = `Break down the following text into semantic chunks (segments). For each chunk, provide the text content, position information, and a recommended role in the knowledge graph (node, node property, edge property, or ignore).
@@ -239,8 +241,10 @@ Guidelines:
       try {
         const llm = new ChatOpenAI({
           temperature: 0.0,
-          model: "gpt-4o-mini",
-          maxTokens: 500,
+          model: "gpt-6-luna",
+          // gpt-6-luna は reasoning モデルのため maxCompletionTokens と effort=none が必要。
+          maxCompletionTokens: 500,
+          reasoning: { effort: "none" },
         });
 
         const prompt = `Convert the following text to an English UPPER_SNAKE_CASE relationship type for a knowledge graph.

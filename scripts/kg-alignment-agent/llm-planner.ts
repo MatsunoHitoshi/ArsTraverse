@@ -16,6 +16,8 @@ export async function generateAlignmentPlan(params: {
   const llm = new ChatOpenAI({
     model: params.model,
     temperature: 0.2,
+    // 後継 reasoning モデルで temperature を使うには effort を none にする必要がある。
+    reasoning: { effort: "none" },
   }).withStructuredOutput(AlignmentPlanSchema);
 
   const system = `あなたは知識グラフのアライメント担当です。
