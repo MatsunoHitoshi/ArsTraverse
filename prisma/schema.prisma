@@ -561,6 +561,16 @@ model Workspace {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   isDeleted   Boolean  @default(false)
+
+  // 一覧用。公開フィルタ後の件数。null は未計算（埋め込み前）。
+  publishedNodeCount         Int?
+  publishedRelationshipCount Int?
+  // ライブグラフを含まない一覧メタデータ（節・テーマ・解説の有無など）
+  listMeta                   Json?
+  // 直近の履歴時点のグラフ索引。活動量の差分に使う。グラフ本体は持たない。
+  activityBaseline           Json?
+  // 最後の履歴から現在の保存までの活動量。null は未計算。
+  pendingActivityCounts      Json?
   
   @@index([userId])
   @@index([status])
@@ -599,6 +609,13 @@ model WritingHistory {
   changedById  String
   // 変更日時
   createdAt   DateTime @default(now())
+
+  // この行の previous→current の活動量。null は未計算。
+  activityCounts    Json?
+  // 直前の履歴からこの行の previous までの隙間。null は未計算。
+  gapActivityCounts Json?
+  // 利用ログ応答（本文プレーンテキストとグラフイベント）。グラフ JSON は持たない。
+  usageSnapshot     Json?
   
   @@index([workspaceId])
   @@index([changedById])

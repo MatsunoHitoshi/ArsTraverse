@@ -38,6 +38,8 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 | -------- | ---------------------------------------- | ----------------------------------------- |
 | `GET`    | `/api/external/me`                       | 認証ユーザー情報                          |
 | `GET`    | `/api/external/workspaces`               | `source` 単位の一覧、または 1 件取得      |
+| `GET`    | `/api/external/workspaces/summary`       | 本文とグラフを含まない一覧                |
+| `GET`    | `/api/external/workspaces/graphs`        | 統合グラフ用（キャッシュ）                |
 | `PUT`    | `/api/external/workspaces`               | `source` + `sourceKey` による upsert      |
 | `GET`    | `/api/external/workspaces/history`       | 執筆履歴一覧                              |
 | `POST`   | `/api/external/workspaces/history`       | 履歴から本文を復元                        |
@@ -59,6 +61,37 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 ```
 
 `email` は認証した本人のアドレスだけ返す。履歴の `changedBy` など、他のユーザーを含む応答には含めない。
+
+## GET `/api/external/workspaces/summary`
+
+`source` 単位の軽い一覧。本文 (`content`) とキュレトリアルコンテキストは返さない。執筆一覧と manifest 向け。
+
+| フィールド | 説明 |
+| ---------- | ---- |
+| `publishedNodeCount` / `publishedRelationshipCount` | 下書き除外、削除済みブロックの剪定、住所断片の除外のあとの件数。未計算の間は全列を読んで同じ関数で埋めた値を返す（`ready: false`） |
+| `listMeta` | `sectionId`、`theme`、`outlineOrder`、`writingStatus`、`title`、概念記事の `redirectTo` / `hasCommentary`。ライブグラフは含まない |
+| `ready` | 件数列が埋まっていて、この応答が大きな JSON 列を読んでいないとき `true` |
+
+既存の `GET /api/external/workspaces` はそのまま全列を返す。
+
+## GET `/api/external/workspaces/graphs`
+
+統合グラフ用。`content` と `liveGraph` だけを、`source` 単位で返す。サーバー側で `unstable_cache` し、Workspace の保存・復元・削除・整備の取り消し、および ArsTraverse 画面からの更新で `revalidateTag` する。認証は毎回確認する。キャッシュは source ごとで、ユーザーでは分けない（この API は認証済みなら同じ一覧を返す）。
+
+## PUT `/api/external/workspaces` の追加フィールド
+
+| フィールド | 説明 |
+| ---------- | ---- |
+| `response` | `"ack"` のとき `{ id, source, sourceKey, updatedAt }` だけ返す。省略時は従来の Workspace 全体 |
+| `expectedUpdatedAt` | 前回応答の `updatedAt`。サーバーの値と違えば **409** `{ error: "workspace was updated", workspace: { id, source, sourceKey, updatedAt } }`。本文は書き込まない |
+
+履歴を残す保存は、差分のために保存前の本文とグラフをまだ読む。更新結果としての本文の読み直しはしない。履歴を残さず `response: "ack"` で本文とコンテキストを両方送る保存は、大きな JSON を事前に読まない。
+
+## 活動量・利用ログ
+
+`GET /api/external/workspaces/usage-activity` と `GET /api/external/workspaces/usage-log-all` は、件数列とスナップショットが埋まっていればグラフ JSON を読まない。埋まっていない間は従来の計算に戻るので、数字は変わらない。任意の `since`（ISO 8601）を付けると、その時刻以降だけに絞る。省略時は従来どおり。
+
+埋め込みは `scripts/backfill-workspace-read-models.ts`。手順はプルリクエストの説明に書く。
 
 ## GET `/api/external/workspaces`
 

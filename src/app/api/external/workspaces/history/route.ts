@@ -5,6 +5,7 @@ import {
   listWritingHistory,
   restoreWritingHistory,
 } from "@/server/services/workspace/external-workspace";
+import { revalidateExternalWorkspace } from "@/server/services/workspace/workspace-cache";
 
 export async function GET(request: NextRequest) {
   const auth = await resolveExternalWorkspaceUser(request);
@@ -59,6 +60,7 @@ export async function POST(request: NextRequest) {
       historyId: body.historyId,
       userId: auth.userId,
     });
+    revalidateExternalWorkspace(workspace.source);
     return NextResponse.json({ workspace });
   } catch (error) {
     const message =
