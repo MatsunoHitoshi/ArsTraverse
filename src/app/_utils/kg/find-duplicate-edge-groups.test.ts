@@ -1,7 +1,7 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import { findDuplicateEdgeGroups } from "@/app/_utils/kg/find-duplicate-edge-groups";
 
-test.describe("findDuplicateEdgeGroups", () => {
+describe("findDuplicateEdgeGroups", () => {
   test("groups edges with same source, target, and type", () => {
     const groups = findDuplicateEdgeGroups([
       { id: "e1", type: "RELATED_TO", sourceId: "a", targetId: "b" },
