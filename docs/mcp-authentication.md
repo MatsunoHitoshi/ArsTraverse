@@ -49,10 +49,10 @@ Drive 連携済みリポジトリでは、4. `sync_topic_space_drive_folder` で
 3. **アクセス範囲**を選ぶ:
    - **プラットフォーム** — 議事録取り込み・TopicSpace 新規作成（TopicSpace が未作成でも可）
    - **TopicSpace** — グラフ検索・ドラフト編集（管理者権限が必要）
-4. **有効期限**を選ぶ。既定は 90 日。無期限も選べる。無期限は漏れると失効するまで有効なので、サーバに置くトークンに限る
+4. **有効期限**を選ぶ。既定は 90 日。`redirect_uri` が無い画面発行では無期限も選べる。無期限は漏れると失効するまで有効なので、サーバに置くトークンに限る。外部アプリへ戻る発行では無期限は選べない。有効なトークンはユーザあたり 50 件まで
 5. 「アクセスを許可」→ 表示された Bearer トークンをクライアント側に保存
 
-発行したトークンは台帳に残る。トークン文字列そのものは保存しない。アカウント設定（`/account`）の「MCP アクセストークン」から一覧を見て、一本ずつ失効できる。失効は各サーバプロセスのキャッシュが切れるまで最大 60 秒かかることがある。
+発行したトークンは台帳に残る。トークン文字列そのものは保存しない。アカウント設定（`/account`）の「MCP アクセストークン」から一覧を見て、一本ずつ、または有効なものだけまとめて失効できる。一覧は有効なものを先に、新しい順でページに分かれる。台帳に無い古いトークンは一覧にも一括失効にも入らない。失効は各サーバプロセスのキャッシュが切れるまで最大 60 秒かかることがある。照合では失効に加え、台帳の持ち主と期限も見る。
 
 この台帳より前に発行したトークン（`jti` を持たない `mcp1`）は一覧に出ない。署名と期限が有効なあいだは、今までどおり使える。
 
@@ -67,7 +67,7 @@ http://localhost:3000/mcp/authorize?client=client-name&topic_space_id=YOUR_TOPIC
 http://localhost:3000/mcp/authorize?client=client-name&redirect_uri=http%3A%2F%2Flocalhost%3A3001%2Fapi%2Fauth%2Fars-traverse%2Fcallback&state=RANDOM_STATE
 ```
 
-成功時、`redirect_uri` が指定されていればリダイレクトします（`response_mode=query`、既定）。期限のあるトークンは `redirect_uri?token=...&expires_at=...&state=...` です。無期限のときは `expires_at` を付けません。コピー UI は `redirect_uri` 未指定時のみ表示されます。設定 JSON の `expiresAt` は、期限があれば ISO 8601、無期限なら `null` です。
+成功時、`redirect_uri` が指定されていればリダイレクトします（`response_mode=query`、既定）。この経路では期限のあるトークンだけを発行し、`redirect_uri?token=...&expires_at=...&state=...` になります。無期限は `redirect_uri` なしの画面発行だけです。その設定 JSON の `expiresAt` は `null` です。コピー UI は `redirect_uri` 未指定時のみ表示されます。
 
 ### 外部 OAuth リダイレクト（Web アプリ連携）
 
@@ -83,7 +83,7 @@ EXTERNAL_OAUTH_REDIRECT_URIS=http://localhost:3001/api/auth/ars-traverse/callbac
 | `state`         | CSRF 用。発行元が生成し、コールバックで検証    |
 | `response_mode` | `query` のみ（既定）。トークンをクエリで返す   |
 
-トークンは `NEXTAUTH_SECRET` で署名された MCP アクセストークンです。既定の有効期限は 90 日で、無期限も発行できます。発行ユーザー本人として操作できます。無期限を含む、台帳に記録したトークンはアカウント設定から失効できます。
+トークンは `NEXTAUTH_SECRET` で署名された MCP アクセストークンです。既定の有効期限は 90 日です。無期限は、画面でコピーして環境変数に入れる発行だけが選べます。発行ユーザー本人として操作できます。台帳に記録したトークンはアカウント設定から失効できます。
 
 クライアント側には、発行したトークンを **各自の `.env.local`** に保存します。
 

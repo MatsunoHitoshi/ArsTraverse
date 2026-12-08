@@ -5,7 +5,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { Link } from "i18n/navigation";
 import { api, type RouterOutputs } from "@/trpc/react";
 
-type TokenRow = RouterOutputs["mcpAccessToken"]["list"][number];
+type TokenRow = RouterOutputs["mcpAccessToken"]["list"]["items"][number];
 
 function asDate(value: Date | string | null): Date | null {
   if (!value) return null;
@@ -29,13 +29,24 @@ export function McpAccessTokens() {
   const t = useTranslations("mcpTokens");
   const locale = useLocale();
   const utils = api.useUtils();
-  const tokens = api.mcpAccessToken.list.useQuery();
-  const revoke = api.mcpAccessToken.revoke.useMutation({
-    onSuccess: async () => {
-      await utils.mcpAccessToken.list.invalidate();
+  const tokens = api.mcpAccessToken.list.useInfiniteQuery(
+    {},
+    {
+      getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     },
+  );
+  const invalidate = async () => {
+    await utils.mcpAccessToken.list.invalidate();
+  };
+  const revoke = api.mcpAccessToken.revoke.useMutation({
+    onSuccess: invalidate,
+  });
+  const revokeAll = api.mcpAccessToken.revokeAllActive.useMutation({
+    onSuccess: invalidate,
   });
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const items = tokens.data?.pages.flatMap((page) => page.items) ?? [];
+  const hasActive = items.some((token) => tokenStatus(token) === "active");
 
   const statusLabel = {
     active: t("statusActive"),
@@ -58,7 +69,7 @@ export function McpAccessTokens() {
         <p className="text-sm text-red-400">{t("loadError")}</p>
       ) : null}
 
-      {tokens.data && tokens.data.length === 0 ? (
+      {tokens.data && items.length === 0 ? (
         <p className="text-sm text-slate-400">
           {t("empty")}{" "}
           <Link href="/mcp/authorize" className="underline hover:text-slate-200">
@@ -67,9 +78,30 @@ export function McpAccessTokens() {
         </p>
       ) : null}
 
-      {tokens.data && tokens.data.length > 0 ? (
+      {hasActive ? (
+        <div className="mb-4">
+          <p className="mb-2 text-xs leading-relaxed text-slate-400">
+            {t("revokeAllNote")}
+          </p>
+          <button
+            type="button"
+            disabled={revokeAll.isPending}
+            onClick={() => {
+              if (!window.confirm(t("revokeAllConfirm"))) {
+                return;
+              }
+              revokeAll.mutate();
+            }}
+            className="rounded-md border border-red-800/80 px-3 py-1.5 text-xs text-red-300 hover:bg-red-950/40 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {revokeAll.isPending ? t("revokingAll") : t("revokeAll")}
+          </button>
+        </div>
+      ) : null}
+
+      {items.length > 0 ? (
         <ul className="space-y-3">
-          {tokens.data.map((token) => {
+          {items.map((token) => {
             const status = tokenStatus(token);
             const issuedAt = formatDate(asDate(token.issuedAt), locale);
             const expiresAt = formatDate(asDate(token.expiresAt), locale);
@@ -148,11 +180,28 @@ export function McpAccessTokens() {
         </ul>
       ) : null}
 
+      {tokens.hasNextPage ? (
+        <button
+          type="button"
+          disabled={tokens.isFetchingNextPage}
+          onClick={() => {
+            void tokens.fetchNextPage();
+          }}
+          className="mt-4 rounded-md border border-slate-600 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {tokens.isFetchingNextPage ? t("loadingMore") : t("loadMore")}
+        </button>
+      ) : null}
+
       {revoke.isError ? (
         <p className="mt-3 text-sm text-red-400">{t("revokeError")}</p>
       ) : null}
 
-      {tokens.data && tokens.data.length > 0 ? (
+      {revokeAll.isError ? (
+        <p className="mt-3 text-sm text-red-400">{t("revokeAllError")}</p>
+      ) : null}
+
+      {items.length > 0 ? (
         <p className="mt-4 text-sm">
           <Link href="/mcp/authorize" className="underline hover:text-slate-200">
             {t("issueLink")}

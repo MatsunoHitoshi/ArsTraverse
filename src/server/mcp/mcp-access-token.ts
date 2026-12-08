@@ -211,6 +211,7 @@ export async function resolveMcpAccessTokenAuthorization(
   token: string,
   lookupRecordedToken: (
     tokenId: string,
+    expectedUserId: string,
   ) => Promise<McpAccessTokenRecordStatus>,
 ): Promise<
   | { ok: true; payload: McpAccessTokenPayload }
@@ -222,7 +223,7 @@ export async function resolveMcpAccessTokenAuthorization(
   }
 
   if (payload.jti) {
-    const status = await lookupRecordedToken(payload.jti);
+    const status = await lookupRecordedToken(payload.jti, payload.sub);
     if (status !== "active") {
       return MCP_BEARER_UNAUTHORIZED;
     }

@@ -8,10 +8,10 @@ import type { Locale } from "i18n/routing";
 import { issueMcpAccessToken } from "../actions";
 import {
   DEFAULT_MCP_TOKEN_TTL,
-  MCP_TOKEN_TTL_OPTIONS,
   PLATFORM_MCP_SCOPE,
   isMcpTokenTtlOption,
   resolveInitialScopeSelection,
+  ttlOptionsForAuthorize,
   type IssueMcpTokenResult,
   type McpTokenTtlOption,
 } from "../types";
@@ -61,6 +61,7 @@ export function McpAuthorizePanel({
   const [result, setResult] = useState<IssueMcpTokenResult | null>(null);
   const [isPending, startTransition] = useTransition();
   const dateLocale = locale === "ja" ? "ja-JP" : "en-US";
+  const ttlChoices = ttlOptionsForAuthorize(redirectUri.length > 0);
   const ttlLabels: Record<McpTokenTtlOption, string> = {
     "30": t("ttlOption30"),
     "90": t("ttlOption90"),
@@ -274,7 +275,7 @@ export function McpAuthorizePanel({
             }}
             className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-white"
           >
-            {MCP_TOKEN_TTL_OPTIONS.map((option) => (
+            {ttlChoices.map((option) => (
               <option key={option} value={option}>
                 {ttlLabels[option]}
               </option>

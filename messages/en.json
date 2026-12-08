@@ -1282,10 +1282,14 @@
     "ttlOption90": "90 days",
     "ttlOption365": "1 year",
     "ttlOptionNever": "No expiry",
-    "ttlNeverWarning": "A token with no expiry keeps working until you revoke it. If it leaks, revoke it here. Use this only for a token stored on a server, and do not share it.",
+    "ttlNeverWarning": "A token with no expiry keeps working until you revoke it in account settings. If it leaks, revoke it there. Use this only for a token stored on a server, and do not share it.",
     "expiresNever": "No expiry",
     "manageTokens": "Review and revoke issued tokens",
-    "invalidTtl": "That lifetime is not valid."
+    "invalidTtl": "That lifetime is not valid.",
+    "clientNameTooLong": "Client name must be {max} characters or fewer.",
+    "stateTooLong": "state must be {max} characters or fewer.",
+    "unlimitedNotAllowedWithRedirect": "A token with no expiry cannot be issued when returning to an external app.",
+    "tooManyActiveTokens": "You can have up to {limit} active tokens. Revoke one in account settings, then try again."
   },
   "mcpTokens": {
     "title": "MCP access tokens",
@@ -1311,6 +1315,13 @@
     "revokeError": "Could not revoke the token. Try again.",
     "loading": "Loading…",
     "loadError": "Could not load tokens.",
-    "tokenId": "Token ID"
+    "tokenId": "Token ID",
+    "loadMore": "Load more",
+    "loadingMore": "Loading…",
+    "revokeAll": "Revoke all",
+    "revokingAll": "Revoking…",
+    "revokeAllNote": "Revoke all applies only to your active tokens in the ledger. Older tokens that were never recorded stay usable until they expire.",
+    "revokeAllConfirm": "Revoke every active token? Older tokens that were never recorded are not included and keep working until they expire.",
+    "revokeAllError": "Could not revoke the tokens. Try again."
   }
 }

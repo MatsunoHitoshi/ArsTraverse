@@ -10,14 +10,36 @@ import {
   validateExternalOAuthRedirectUri,
 } from "@/server/mcp/external-oauth-redirect";
 import { env } from "@/env";
+import { activeMcpAccessTokenWhere } from "@/server/mcp/mcp-access-token-page";
 import {
   DEFAULT_MCP_TOKEN_TTL,
+  MCP_ACTIVE_TOKEN_LIMIT,
+  MCP_CLIENT_NAME_MAX_LENGTH,
+  MCP_OAUTH_STATE_MAX_LENGTH,
   PLATFORM_MCP_SCOPE,
   isMcpTokenTtlOption,
+  mcpTokenIssueRejection,
   type IssueMcpTokenResult,
+  type McpTokenIssueRejection,
 } from "./types";
 
 export type { IssueMcpTokenResult } from "./types";
+
+function issueRejectionMessage(
+  t: Awaited<ReturnType<typeof getTranslations>>,
+  rejection: McpTokenIssueRejection,
+): string {
+  switch (rejection) {
+    case "clientNameTooLong":
+      return t("clientNameTooLong", { max: String(MCP_CLIENT_NAME_MAX_LENGTH) });
+    case "stateTooLong":
+      return t("stateTooLong", { max: String(MCP_OAUTH_STATE_MAX_LENGTH) });
+    case "unlimitedWithRedirect":
+      return t("unlimitedNotAllowedWithRedirect");
+    case "tooManyActive":
+      return t("tooManyActiveTokens", { limit: String(MCP_ACTIVE_TOKEN_LIMIT) });
+  }
+}
 
 export async function issueMcpAccessToken(input: {
   clientName: string;
@@ -53,6 +75,17 @@ export async function issueMcpAccessToken(input: {
     return { ok: false, error: t("invalidTtl") };
   }
 
+  const preliminary = mcpTokenIssueRejection({
+    clientName,
+    state,
+    ttl,
+    redirectUri,
+    activeCount: 0,
+  });
+  if (preliminary) {
+    return { ok: false, error: issueRejectionMessage(t, preliminary) };
+  }
+
   if (redirectUri) {
     if (responseMode !== "query") {
       return { ok: false, error: t("unsupportedResponseMode") };
@@ -79,6 +112,20 @@ export async function issueMcpAccessToken(input: {
         error: t("repositoryNotFound"),
       };
     }
+  }
+
+  const activeCount = await db.mcpAccessToken.count({
+    where: activeMcpAccessTokenWhere(session.user.id, new Date()),
+  });
+  const capacity = mcpTokenIssueRejection({
+    clientName,
+    state,
+    ttl,
+    redirectUri,
+    activeCount,
+  });
+  if (capacity) {
+    return { ok: false, error: issueRejectionMessage(t, capacity) };
   }
 
   let issued: ReturnType<typeof createMcpAccessToken>;

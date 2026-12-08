@@ -1282,10 +1282,14 @@
     "ttlOption90": "90日",
     "ttlOption365": "1年",
     "ttlOptionNever": "無期限",
-    "ttlNeverWarning": "無期限のトークンは、漏れた場合に失効するまで使い続けられます。サーバに置くトークンだけにし、人に渡さないでください。",
+    "ttlNeverWarning": "無期限のトークンは、漏れた場合に失効するまで使い続けられます。失効はアカウント設定からできます。サーバに置くトークンだけにし、人に渡さないでください。",
     "expiresNever": "無期限",
     "manageTokens": "発行済みトークンの確認と失効",
-    "invalidTtl": "有効期限の指定が正しくありません。"
+    "invalidTtl": "有効期限の指定が正しくありません。",
+    "clientNameTooLong": "クライアント名は {max} 文字以内にしてください。",
+    "stateTooLong": "state は {max} 文字以内にしてください。",
+    "unlimitedNotAllowedWithRedirect": "外部アプリへ戻る発行では、無期限のトークンは選べません。",
+    "tooManyActiveTokens": "有効なトークンは {limit} 件までです。アカウント設定で不要なものを失効してから、もう一度発行してください。"
   },
   "mcpTokens": {
     "title": "MCP アクセストークン",
@@ -1311,6 +1315,13 @@
     "revokeError": "失効できませんでした。もう一度お試しください。",
     "loading": "読み込み中…",
     "loadError": "トークン一覧を読み込めませんでした。",
-    "tokenId": "トークン ID"
+    "tokenId": "トークン ID",
+    "loadMore": "もっと見る",
+    "loadingMore": "読み込み中…",
+    "revokeAll": "すべて失効",
+    "revokingAll": "失効中…",
+    "revokeAllNote": "「すべて失効」の対象は、台帳にある自分の有効なトークンだけです。台帳に無い古いトークンは含まれず、期限までは今までどおり使えます。",
+    "revokeAllConfirm": "有効なトークンをすべて失効します。台帳に無い古いトークンは対象外で、期限までは今までどおり使えます。",
+    "revokeAllError": "一括失効できませんでした。もう一度お試しください。"
   }
 }
