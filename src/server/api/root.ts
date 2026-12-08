@@ -19,6 +19,7 @@ import { storyRouter } from "./routers/story";
 import { printRouter } from "./routers/print";
 import { scanRouter } from "./routers/scan";
 import { googleDriveRouter } from "./routers/google-drive";
+import { mcpAccessTokenRouter } from "./routers/mcp-access-token";
 
 /**
  * This is the primary router for your server.
@@ -46,6 +47,7 @@ export const appRouter = createTRPCRouter({
   print: printRouter,
   scan: scanRouter,
   googleDrive: googleDriveRouter,
+  mcpAccessToken: mcpAccessTokenRouter,
 });
 
 // export type definition of API
