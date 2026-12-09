@@ -20,7 +20,7 @@ npm run i18n:check
 - `npm run lint` は `next lint` で、警告上限が付かない。上限 116 は CI の lint ジョブにある。警告を増やしたら失敗する。減らしたら、同じ PR で上限も下げる。
 - test ジョブは `npx vitest run && npm run i18n:check` である。`npm run test:unit` が前者に当たる。
 - 型情報付き ESLint は Node のデフォルトヒープでは落ちる。lint だけ `NODE_OPTIONS=--max-old-space-size=4096` を付ける。
-- このファイルを書いた時点の main では、`npm run i18n:check` が失敗する。#140 が `src/app` へ移したテスト名（日本語 21 件。`graph-utils.test.ts`、`edge-cdt-animation.test.ts`、`edge-cdt-node-pair-animation.test.ts`）を、UI の直書きとして数える。失敗の出力も本文に貼る。テスト名を対象外にする修正は、この文書ではしない。
+- `npm run i18n:check` は UI のソースだけを見る。`*.test.ts`、`*.spec.ts`、`__tests__` は #147 で対象外である。
 
 ## PR のルール
 
@@ -47,7 +47,7 @@ npm run i18n:check
 | クライアントから `@/server` の値 import、サーバーから UI の import、クライアントから puppeteer 等への到達 | イシュー #135 の計測。レビューでこの import を指摘した例は無かった | ESLint `no-restricted-imports`（type-only は許可）と dependency-cruiser | イシュー #135 で予定 |
 | 未使用ファイル、未使用依存、未使用 export | イシュー #137。`no-unused-vars` は warn で、計測時の警告 116 件のうち 93 件 | warn を error にし、knip で未使用の増加を止める | `no-unused-vars` は warn で導入済み。knip はイシュー #137 |
 | モジュール循環 4 件と、共有コードが `app` と `server` に分かれていること | イシュー #139。#70 は Drive フォルダの循環で、モジュール循環ではない | dependency-cruiser の `no-circular` と `src/shared`。shared から app / server / features への import を禁止 | イシュー #139 で予定 |
-| UI ソースへの日本語の直書き | イシュー #133。直書きをレビューで指摘した行は、今回の走査では見つからなかった | `npm run i18n:check` | 導入済み（#141）。#140 のあと、`src/app` のテスト名 21 件で失敗する |
+| UI ソースへの日本語の直書き | イシュー #133。直書きをレビューで指摘した行は、今回の走査では見つからなかった | `npm run i18n:check`（`*.test.ts`、`*.spec.ts`、`__tests__` は #147 で対象外） | 導入済み（#141、#147） |
 
 ### 上のチェックでは止まらない指摘
 
