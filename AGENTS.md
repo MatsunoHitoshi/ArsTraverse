@@ -40,7 +40,7 @@ npm run i18n:check
 | 型エラーが PR を抜け、本番ビルドで初めて落ちる。`Prisma` を型だけ import して `Prisma.DbNull` を値として使った。未 import の型名も同種 | #109。型名の import 漏れは #71 | `npx tsc --noEmit` | 導入済み（#141 で PR ごとに実行） |
 | `prefer-nullish-coalescing` と不要な型アサーションで本番ビルドの ESLint が落ちる。#117 以降、Vercel のビルドは lint を走らせない | #94、#102、#114 | `NODE_OPTIONS=--max-old-space-size=4096 npx next lint --max-warnings 116` | 導入済み（ルールは以前から。PR ゲートは #141） |
 | `useEffect` の依存配列漏れ、stale closure、アンマウント時の後始末漏れ | #82（指摘のあと getter に変更）、#77、#74、#36、#24 | `react-hooks/exhaustive-deps`（warn）。警告が 116 を超えると CI が失敗する。製品コードでの `useEffect` / `useLayoutEffect` の直書き禁止 | exhaustive-deps は導入済み。直書き禁止はイシュー #134 |
-| 説明のない `eslint-disable`、`@ts-ignore` / `@ts-nocheck`、`setTimeout(…, 0)` | マージ済み PR のレビューに、この型の修正依頼は無かった。根拠はイシュー #136 | `eslint-comments` の `require-description` と `no-unlimited-disable`、`ban-ts-comment`、`no-restricted-syntax` | PR #145 で導入予定 |
+| 説明のない `eslint-disable`、`@ts-ignore` / `@ts-nocheck`、`setTimeout(…, 0)` | マージ済み PR のレビューに、この型の修正依頼は無かった。根拠はイシュー #136 | `eslint-comments` の `require-description` と `no-unlimited-disable`、`ban-ts-comment`、`no-restricted-syntax` | 導入済み（#145） |
 | 空の `properties: {}` で既存プロパティが消える。`currentGraph == null` の履歴行が `previousGraph` をその版のグラフとして返す | #47 のレビューを #48 が回帰テスト付きで修正。#104 は指摘を取り込み `writing-history.test.ts` を追加 | その振る舞いの vitest（`npm run test:unit`） | 導入済み（#141 で実行。#48 のテストは #140 で `resolve-draft-entity-properties.test.ts` へ移した） |
 | Prisma の `in` と `mode: "insensitive"` は型を通り、実行時に失敗する | #59 のレビュー。修正は #60。再発を止めるテストは無い | そのクエリを実行する統合テスト。CI の使い捨ての Postgres はイシュー #138 の残り | イシュー #138 で予定 |
 | ブラウザ不要の unit が Playwright の `e2e/kg/*.unit.spec.ts` にあり、遅いランナーでしか走らない | イシュー #138。レビューが置き場所を指摘した例は無い。#48 の回帰テストも元はこの配下 | `src/**/*.test.ts` を `npm run test:unit` で実行 | 導入済み（#140 で移動、#141 で実行）。fast-check はイシュー #138 の残り |
@@ -54,7 +54,7 @@ npm run i18n:check
 証拠はある。止めるなら文章ではなく検査を足す。
 
 - ja/en の翻訳キー欠落（#71 の `common`、#73 の `graph.treeView` と `graph.properties`）。`i18n:check` は `src/app` と `src/features` の文字列リテラルにある日本語だけを見る。#73 の言語切替 UI の欠落は `e2e/i18n/locale-switch.spec.ts` が見る。この Playwright は #141 の CI に無い。
-- コンパイルに必要な `as unknown as`（#22）と、欠落した出力への非 null アサーション `!`（#74）。不要な型アサーションは #94 のとおり lint が落とす。#136 と PR #145 は、これらのキャストを禁止しない。
+- コンパイルに必要な `as unknown as`（#22）と、欠落した出力への非 null アサーション `!`（#74）。不要な型アサーションは #94 のとおり lint が落とす。導入済みの #145 も、これらのキャストは禁止しない。
 - `??` を `false` の代わりに使う誤り（#16）。`prefer-nullish-coalescing` は `||` を `??` へ寄せるので、この逆は止まらない。
 
 ## 新しい種類の誤りが見つかったら
