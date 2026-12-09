@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import {
   getLayoutFocusEdgeIdsFromScrollSteps,
   resolveScrollStepGraphFocus,
@@ -11,7 +11,7 @@ const relationships = [
   { sourceId: "b", targetId: "c", type: "REL2" },
 ];
 
-test.describe("story-scroll layout focus edges", () => {
+describe("story-scroll layout focus edges", () => {
   test("resolveScrollStepGraphFocus はコミュニティのみステップを展開する", () => {
     const step: ScrollStep = {
       id: "c1-0",

@@ -1,7 +1,7 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import { buildClassifyEdgeMotionUserPrompt } from "@/server/services/kg/edge-motion-classification";
 
-test.describe("edge-motion-classification prompts", () => {
+describe("edge-motion-classification prompts", () => {
   test("ユーザープロンプトは述語のみを含みノード名は含まない", () => {
     const prompt = buildClassifyEdgeMotionUserPrompt([
       { edgeId: "edge-abc", edgeType: "戦った" },
