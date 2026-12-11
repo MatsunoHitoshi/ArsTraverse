@@ -119,6 +119,20 @@ export const About = async () => {
                   </MainDescription>
                   <MainDescription title={t("featureStoryTitle")}>
                     <div>{t("featureStoryBody")}</div>
+                    <video
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      preload="metadata"
+                      aria-label={t("featureStoryVideoLabel")}
+                      className="w-full"
+                    >
+                      <source
+                        src="/videos/about/storytelling-demo.mp4"
+                        type="video/mp4"
+                      />
+                    </video>
                   </MainDescription>
                   <MainDescription
                     title={t("featureEditTitle")}
@@ -229,18 +243,18 @@ export const About = async () => {
                   </div>
                 </MainDescription>
                 <MainDescription title={t("developerTitle")}>
-                  <div className="flex flex-col items-center gap-6">
-                    <div className="flex max-w-xl flex-col items-center gap-3 text-center">
-                      <a
-                        href={MITOU_SUPER_CREATOR_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex max-w-full items-center justify-center rounded-full bg-orange-500 px-3 py-1 text-center text-xs font-medium text-slate-900 hover:bg-orange-400"
-                      >
-                        {t("mitouBadge")}
-                      </a>
-                      <p className="text-sm leading-relaxed">{t("mitouNote")}</p>
-                    </div>
+                  <div className="flex w-full flex-col items-center gap-6">
+                    <a
+                      href={MITOU_SUPER_CREATOR_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex max-w-full items-center justify-center rounded-full bg-orange-500 px-3 py-1 text-center text-xs font-medium text-slate-900 hover:bg-orange-400"
+                    >
+                      {t("mitouBadge")}
+                    </a>
+                    <p className="w-full text-left text-sm leading-relaxed">
+                      {t("mitouNote")}
+                    </p>
                     <OgpScraper url="https://matsuno.caric.jp" />
                   </div>
                 </MainDescription>

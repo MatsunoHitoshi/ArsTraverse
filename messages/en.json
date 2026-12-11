@@ -54,7 +54,7 @@
   "about": {
     "tagline": "A visualization archive tool for traversing the universe of relationships",
     "mitouBadge": "2025 MITOU Super Creator",
-    "mitouNote": "ArsTraverse was developed with support from the Information-technology Promotion Agency (IPA) through its 2025 MITOU program, the Exploratory IT Human Resources Project.",
+    "mitouNote": "ArsTraverse was selected for the Information-technology Promotion Agency (IPA)'s 2025 MITOU program, the Exploratory IT Human Resources Project.",
     "missionTitle": "Visualize, co-edit, and archive the context of arts and culture for the future",
     "missionBody": "ArsTraverse is a visualization archive tool that helps researchers and curators in arts and culture discover connections (context) among people, works, ideas, and concepts from literature such as papers and books, organize them clearly in a network diagram, add their own thoughts, deepen knowledge, and share and discuss together.",
     "tryButton": "Try ArsTraverse",
@@ -70,6 +70,7 @@
     "featureWritingVideoLabel": "Video of the editor linked to the diagram",
     "featureWritingBody": "Terms that match node names are highlighted in the text automatically. Clicking a term focuses the diagram on that node. For a selected node, you can look up the cited passages in the source documents. Text you write can be turned into the diagram and used to update the repository.",
     "featureStoryTitle": "Storytelling that follows your outline",
+    "featureStoryVideoLabel": "Video of storytelling that follows your outline",
     "featureStoryBody": "Chapters a person writes are mapped to communities in the diagram, and paragraphs to the relevant nodes and edges. As the text moves forward, the matching part of the diagram is highlighted. The person writes the story; the system supports the mapping and how it is shown.",
     "featureEditTitle": "Intuitive information editing",
     "featureEditBody": "On an automatically built diagram, you can directly add your own insights, hypotheses, and unique claims.",
