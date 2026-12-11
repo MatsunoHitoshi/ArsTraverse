@@ -239,20 +239,7 @@ export const About = async () => {
                       >
                         {t("mitouBadge")}
                       </a>
-                      <p className="text-sm leading-relaxed">
-                        {t.rich("mitouNote", {
-                          link: (chunks) => (
-                            <a
-                              href={MITOU_SUPER_CREATOR_URL}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="whitespace-nowrap underline hover:no-underline"
-                            >
-                              {chunks}
-                            </a>
-                          ),
-                        })}
-                      </p>
+                      <p className="text-sm leading-relaxed">{t("mitouNote")}</p>
                     </div>
                     <OgpScraper url="https://matsuno.caric.jp" />
                   </div>
