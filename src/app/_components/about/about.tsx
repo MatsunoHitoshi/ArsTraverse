@@ -100,17 +100,22 @@ export const About = async () => {
                       height={1080}
                     />
                   </MainDescription>
-                  <MainDescription title={t("featureFilterTitle")}>
-                    <div>{t("featureFilterBody")}</div>
-                    <Image
-                      src="/images/about/arstraverse-filter-and-guide.gif"
-                      alt={t("featureFilterAlt")}
-                      width={1080}
-                      height={1080}
-                    />
-                  </MainDescription>
                   <MainDescription title={t("featureWritingTitle")}>
                     <div>{t("featureWritingBody")}</div>
+                    <video
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      preload="metadata"
+                      aria-label={t("featureWritingVideoLabel")}
+                      className="w-full"
+                    >
+                      <source
+                        src="/videos/about/editor-diagram-sync.mp4"
+                        type="video/mp4"
+                      />
+                    </video>
                   </MainDescription>
                   <MainDescription title={t("featureStoryTitle")}>
                     <div>{t("featureStoryBody")}</div>
