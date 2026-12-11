@@ -34,37 +34,12 @@ export const About = async () => {
           <TopGraph height={232 + 64} />
         </div>
       </div>
-      <div className="relative z-10 flex w-full flex-col items-center gap-2 px-4 py-20 text-center">
+      <div className="relative z-10 flex w-full flex-col items-center gap-2 py-20">
         <h1 className="text-4xl font-bold sm:text-6xl">ArsTraverse</h1>
         <p>{t("tagline")}</p>
-        <a
-          href={MITOU_SUPER_CREATOR_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mt-3 inline-flex max-w-full items-center justify-center rounded-full bg-orange-500 px-3 py-1 text-center text-xs font-medium text-slate-900 hover:bg-orange-400"
-        >
-          {t("mitouBadge")}
-        </a>
       </div>
 
       <div className="mx-auto flex w-full max-w-[960px] flex-col">
-        <Section>
-          <p className="text-sm leading-relaxed">
-            {t.rich("mitouNote", {
-              link: (chunks) => (
-                <a
-                  href={MITOU_SUPER_CREATOR_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="whitespace-nowrap underline hover:no-underline"
-                >
-                  {chunks}
-                </a>
-              ),
-            })}
-          </p>
-        </Section>
-
         <Section>
           <h2 className="text-2xl font-bold lg:text-3xl">{t("missionTitle")}</h2>
           <p className="container">{t("missionBody")}</p>
@@ -249,7 +224,31 @@ export const About = async () => {
                   </div>
                 </MainDescription>
                 <MainDescription title={t("developerTitle")}>
-                  <div className="flex flex-col items-center">
+                  <div className="flex flex-col items-center gap-6">
+                    <div className="flex max-w-xl flex-col items-center gap-3 text-center">
+                      <a
+                        href={MITOU_SUPER_CREATOR_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex max-w-full items-center justify-center rounded-full bg-orange-500 px-3 py-1 text-center text-xs font-medium text-slate-900 hover:bg-orange-400"
+                      >
+                        {t("mitouBadge")}
+                      </a>
+                      <p className="text-sm leading-relaxed">
+                        {t.rich("mitouNote", {
+                          link: (chunks) => (
+                            <a
+                              href={MITOU_SUPER_CREATOR_URL}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="whitespace-nowrap underline hover:no-underline"
+                            >
+                              {chunks}
+                            </a>
+                          ),
+                        })}
+                      </p>
+                    </div>
                     <OgpScraper url="https://matsuno.caric.jp" />
                   </div>
                 </MainDescription>
