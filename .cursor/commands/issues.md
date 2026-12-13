@@ -2,7 +2,7 @@
 
 このリポジトリの GitHub Issue 一覧を表示する。
 
-対象リポジトリは `graph-viz-with-llm`。`gh` はこのリポジトリのルートで実行し、`-R` は付けない。
+対象はこのワークスペースの Git ルート（`ArsTraverse` / `package.json` の `graph-vis-with-llm`）。`gh` はルートで実行し、`-R` は付けない。
 
 ## 手順
 

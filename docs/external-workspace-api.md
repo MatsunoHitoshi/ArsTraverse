@@ -91,7 +91,68 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 
 `GET /api/external/workspaces/usage-activity` と `GET /api/external/workspaces/usage-log-all` は、件数列とスナップショットが埋まっていればグラフ JSON を読まない。埋まっていない間は従来の計算に戻るので、数字は変わらない。任意の `since`（ISO 8601）を付けると、その時刻以降だけに絞る。省略時は従来どおり。
 
-埋め込みは `scripts/backfill-workspace-read-models.ts`。手順はプルリクエストの説明に書く。
+## Workspace 読み取りモデル（埋め込み列）
+
+大きな `content` / `curatorialContext`（ライブグラフ）を毎回読まないため、一覧・活動量・利用ログ用の**派生データ**を DB 列に持つ。`null` は未計算（埋め込み前または古い行）。
+
+### `Workspace` 列（`prisma/schema.prisma`）
+
+| 列 | 用途 |
+| --- | --- |
+| `publishedNodeCount` / `publishedRelationshipCount` | 公開フィルタ・剪定後の件数（`GET .../summary` の `ready` 判定） |
+| `listMeta` | 節 ID・テーマ・アウトライン順・執筆状態・タイトル・概念記事のリダイレクト等（グラフ本体なし） |
+| `activityBaseline` | 直近の履歴時点のテキスト長とノード／関係の索引（スケッチフラグ付き）。以降の差分の起点 |
+| `pendingActivityCounts` | 最後の履歴から現在の保存までの活動量（manual / sketch / image / promoted / llm / unknown / textAdded） |
+
+### `WritingHistory` 列
+
+| 列 | 用途 |
+| --- | --- |
+| `activityCounts` | その履歴行の `previous` → `current` の活動量 |
+| `gapActivityCounts` | 直前の履歴からこの行の `previous` までの隙間 |
+| `usageSnapshot` | 利用ログ API 用（プレーンテキスト差分とグラフイベント）。グラフ JSON 本体は持たない |
+
+実装の中心:
+
+- `src/server/services/workspace/workspace-summary.ts` — 件数・`listMeta`
+- `src/server/services/workspace/activity-read-model.ts` — baseline・活動量・`usageSnapshot`
+- `src/server/services/workspace/external-workspace.ts` — 保存時に列を更新、`summary` / `graphs` / usage 系ルート
+
+```mermaid
+flowchart LR
+  subgraph write [保存パス]
+    PUT[PUT workspaces / GUI 執筆] --> WH[writing-history 記録]
+    WH --> RM[activity-read-model 更新]
+    RM --> DB[(Workspace / WritingHistory 列)]
+  end
+  subgraph read [読み取りパス]
+    DB --> S[GET summary]
+    DB --> U[usage-activity / usage-log-all]
+    S -->|列が null| FALL[全文読み取りで同等計算]
+    U -->|列が null| FALL
+  end
+```
+
+### バックフィル（既存データ）
+
+マイグレーション後や本番で列が `null` のままの行があるとき、オペレータが対象 DB に向けて実行する。**エージェントや CI から本番 `DATABASE_URL` では実行しない。**
+
+1. `.env` の `DATABASE_URL` が対象環境であることを確認する。
+2. 乾式実行（書き込みなし）で件数だけ見る:
+
+   ```bash
+   npx tsx scripts/backfill-workspace-read-models.ts
+   ```
+
+   出力例: `dry-run: workspaces N, histories M` と「何も書いていません」。
+
+3. 問題なければ適用:
+
+   ```bash
+   npx tsx scripts/backfill-workspace-read-models.ts --apply
+   ```
+
+スクリプトは削除済みでない全 `Workspace` と全 `WritingHistory` を走査する。更新は Prisma の `workspace.update()` ではなく **`$executeRaw` の部分 UPDATE** を使い、`Workspace.updatedAt` と `WritingHistory.createdAt` を**触らない**（#149）。`workspace.update()` は `@updatedAt` により `updatedAt` を実行時刻で上書きするため、埋め込み専用の更新には使わない。
 
 ## GET `/api/external/workspaces`
 
@@ -352,10 +413,17 @@ curl -s -X POST "$BASE/api/external/workspaces/collaborators" \
 
 - `src/app/api/external/me/route.ts`
 - `src/app/api/external/workspaces/route.ts`
+- `src/app/api/external/workspaces/summary/route.ts`
+- `src/app/api/external/workspaces/graphs/route.ts`
 - `src/app/api/external/workspaces/history/route.ts`
 - `src/app/api/external/workspaces/collaborators/route.ts`
-- `src/server/services/workspace/external-workspace.ts` — upsert・履歴・collaborator
+- `src/app/api/external/workspaces/usage-activity/route.ts` / `usage-log-all/route.ts`
+- `src/server/services/workspace/external-workspace.ts` — upsert・履歴・collaborator・読み取りモデル更新
+- `src/server/services/workspace/workspace-summary.ts` — 公開件数・`listMeta`
+- `src/server/services/workspace/activity-read-model.ts` — 活動量・`usageSnapshot`
+- `src/server/services/workspace/workspace-cache.ts` — `graphs` の `unstable_cache`
 - `src/server/services/workspace/writing-history.ts` — 履歴スロットル・プレビュー
+- `scripts/backfill-workspace-read-models.ts` — 既存行への埋め込みバックフィル
 - `src/server/services/workspace/resolve-external-auth.ts` — 認証解決
 - `src/server/api/routers/workspace.ts` — tRPC `upsertBySource` 等
 - `src/app/_components/curators-writing-workspace/writing-history-modal.tsx` — GUI 履歴 UI
