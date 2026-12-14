@@ -27,6 +27,8 @@ export type RunExtractKGFromTranscriptOptions = ExtractTranscriptMentionsOptions
   callModel?: TranscriptWindowModelCaller;
   /** `overlayPlainText` が true のときだけ呼ぶ。既存のプレーンテキスト抽出をそのまま渡す。 */
   extractPlainText?: (text: string) => Promise<PlainTextGraph | null>;
+  /** 人物ノードの読みをまとめて推定する。再計算では呼ばない。 */
+  estimateReadings?: (names: readonly string[]) => Promise<Readonly<Record<string, string | null>>>;
 };
 
 export const ExtractKGFromTranscriptResultSchema = z.object({
@@ -68,6 +70,7 @@ export async function runExtractKGFromTranscript(
     windowContextTokens: options?.windowContextTokens,
     affixConfig: options?.affixConfig,
     mentionViolationRetryThreshold: options?.mentionViolationRetryThreshold,
+    mentionViolationRetryMinCount: options?.mentionViolationRetryMinCount,
     signal: options?.signal,
   });
   const resolved: MentionResolutionResult = resolveMentions({
@@ -118,6 +121,7 @@ async function overlayFromPlainText(
   const text = input.segments.map((segment) => segment.text).join("\n");
   const plain = await options.extractPlainText(text);
   if (!plain) return unavailablePlainTextOverlay("Plain text extraction returned no graph");
+  const estimatedReadings = await estimatedReadingMap(plain, options);
   return overlayPlainTextGraph({
     plainTextGraph: plain,
     entities: resolved.entities,
@@ -126,6 +130,33 @@ async function overlayFromPlainText(
     segments: input.segments,
     speakers: input.speakers,
     knownEntities: input.knownEntities,
+    estimatedReadings,
     affixConfig: options.affixConfig,
   });
+}
+
+async function estimatedReadingMap(
+  plain: PlainTextGraph,
+  options: RunExtractKGFromTranscriptOptions,
+): Promise<Record<string, string | null>> {
+  if (!options.estimateReadings) return {};
+  const names = [
+    ...new Set(
+      plain.nodes
+        .filter((node) => typeof node.properties?.reading !== "string")
+        .map((node) => node.name),
+    ),
+  ];
+  if (names.length === 0) return {};
+  try {
+    return { ...(await options.estimateReadings(names)) };
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    if (options.signal?.aborted) {
+      const aborted = new Error("Transcript extraction was cancelled");
+      aborted.name = "AbortError";
+      throw aborted;
+    }
+    return {};
+  }
 }

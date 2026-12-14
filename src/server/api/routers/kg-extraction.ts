@@ -31,6 +31,7 @@ import {
 import {
   ExtractKGFromTranscriptInputSchema,
   ResolveMentionsInputSchema,
+  estimatePersonNameReadings,
   runExtractKGFromTranscript,
   runResolveTranscriptMentions,
   TranscriptConcurrencyLimitError,
@@ -501,6 +502,7 @@ Output:`;
         return await runExtractKGFromTranscript(input, {
           signal: ctx.signal,
           extractPlainText: (text) => runExtractKGFromPlainText(text),
+          estimateReadings: (names) => estimatePersonNameReadings(names, { signal: ctx.signal }),
         });
       } catch (error) {
         throwTranscriptProcedureError(error);

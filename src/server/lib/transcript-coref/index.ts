@@ -129,6 +129,7 @@ export type {
   TranscriptWindowModelCaller,
 } from "./llm-window-schema";
 
+export { estimatePersonNameReadings } from "./estimate-readings";
 export { createOpenAIWindowCaller } from "./openai-window-caller";
 export { overlayPlainTextGraph, unavailablePlainTextOverlay } from "./overlay-plaintext";
 export type { PlainTextOverlay, PlainTextOverlayReason } from "./overlay-plaintext";

@@ -5,7 +5,8 @@ const JUNK_TOKENS = new Set(["null", "undefined", "speaker", "none", "nil", "nan
 const ALLOWED_LABELS = new Set<string>(TRANSCRIPT_MENTION_LABELS);
 
 const TYPE_LABEL = /^[\p{L}][\p{L}\p{N}_]*$/u;
-const NAME_FORM = /^[\p{L}\p{N}\s\u30fb\u00b7\u30fc\-‐–—]+$/u;
+const NAME_CORE = /[\p{L}\p{N}]/u;
+const NAME_NOISE = /[^\p{L}\p{N}\s\u30fb\u00b7\u30fc\-‐–—]+/gu;
 
 /** 型名として使えるラベルだけを残す。先頭の記号や null / speaker は捨てる。 */
 export function sanitizeTypeLabel(raw: string | null | undefined): string | null {
@@ -30,12 +31,16 @@ export function sanitizeReading(raw: string | null | undefined): string | null {
   return folded;
 }
 
-/** 空、記号だけ、null / speaker だけの normalizedForm は捨てる。 */
+/**
+ * 空、記号だけ、null / speaker だけの normalizedForm は捨てる。
+ * 括弧などの混入は、文字が残るなら削って残す。一文字の名前や数字も残す。
+ */
 export function sanitizeNormalizedForm(raw: string | null | undefined): string | null {
   if (raw == null) return null;
   const trimmed = raw.normalize("NFKC").trim();
-  if (trimmed.length === 0 || !NAME_FORM.test(trimmed)) return null;
-  const letters = trimmed.replace(/[\s\u30fb\u00b7\u30fc\-‐–—]+/gu, "");
+  if (trimmed.length === 0 || !NAME_CORE.test(trimmed)) return null;
+  const cleaned = trimmed.replace(NAME_NOISE, " ").replace(/\s+/gu, " ").trim();
+  const letters = cleaned.replace(/[\s\u30fb\u00b7\u30fc\-‐–—]+/gu, "");
   if (letters.length === 0 || JUNK_TOKENS.has(letters.toLowerCase())) return null;
-  return trimmed;
+  return cleaned;
 }

@@ -218,6 +218,44 @@ describe("mention field sanitation", () => {
     expect(sanitizeNormalizedForm(".")).toBeNull();
     expect(sanitizeNormalizedForm("")).toBeNull();
     expect(sanitizeNormalizedForm("山田")).toBe("山田");
+    expect(sanitizeNormalizedForm("林")).toBe("林");
+    expect(sanitizeNormalizedForm("第3")).toBe("第3");
+    expect(sanitizeNormalizedForm("山田（太郎）")).toBe("山田 太郎");
+  });
+
+  it("does not retry a single salvaged or isolated form", async () => {
+    let calls = 0;
+    const callModel: TranscriptWindowModelCaller = async () => {
+      calls += 1;
+      return {
+        rawMentions: [
+          {
+            ...nullable,
+            segmentId: "seg",
+            surface: "山田",
+            kind: "name",
+            label: "Person",
+            normalizedForm: "山田（太郎）",
+          },
+        ],
+        rawRelations: [],
+        evidences: [],
+      };
+    };
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田" }],
+    });
+    const result = await runExtractKGFromTranscript(input, {
+      callModel,
+      model: "gpt-5.4-mini",
+      windowMaxTokens: 50,
+      windowContextTokens: 0,
+    });
+    expect(calls).toBe(1);
+    expect(result.extraction.rawMentions[0]?.normalizedForm).toBe("山田 太郎");
+    expect(result.meta.warnings.some((warning) => warning.code === "invalid_normalized_form")).toBe(false);
+    expect(result.meta.warnings.some((warning) => warning.code === "high_violation_rate")).toBe(false);
   });
 
   it("drops a segment id that is not in the input", async () => {
@@ -286,6 +324,7 @@ describe("mention field sanitation", () => {
       windowMaxTokens: 50,
       windowContextTokens: 0,
       mentionViolationRetryThreshold: 0.5,
+      mentionViolationRetryMinCount: 1,
     });
     expect(calls).toBe(2);
     expect(users[1]).toContain("corrections");
@@ -376,6 +415,7 @@ describe("mention field sanitation", () => {
       windowMaxTokens: 50,
       windowContextTokens: 0,
       mentionViolationRetryThreshold: 0.5,
+      mentionViolationRetryMinCount: 1,
     });
     expect(calls).toBe(2);
     expect(result.extraction.rawMentions).toHaveLength(1);

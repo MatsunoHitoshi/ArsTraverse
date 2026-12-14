@@ -40,8 +40,10 @@ import {
 export const MAX_TRANSCRIPT_WINDOWS = 32;
 /** 同時にモデルへ投げる窓数の上限。 */
 export const MAX_WINDOW_CONCURRENCY = 4;
-/** 壊れたメンションの割合がこれ以上なら、その窓を 1 回だけやり直す。 */
-export const DEFAULT_MENTION_VIOLATION_RETRY_THRESHOLD = 0.25;
+/** 壊れたメンションの割合がこれ以上、かつ件数が下限以上のときだけ、その窓を 1 回やり直す。 */
+export const DEFAULT_MENTION_VIOLATION_RETRY_THRESHOLD = 0.5;
+/** 1 件だけの壊れでは窓をやり直さない。 */
+export const DEFAULT_MENTION_VIOLATION_RETRY_MIN_COUNT = 3;
 /** 既定の並列数。上限 MAX_WINDOW_CONCURRENCY 以内。実体表はバッチの直前までを共有する。 */
 export const DEFAULT_WINDOW_CONCURRENCY = 4;
 
@@ -89,6 +91,7 @@ export type ExtractTranscriptMentionsOptions = {
   windowContextTokens?: number;
   affixConfig?: readonly LanguageAffixConfig[];
   mentionViolationRetryThreshold?: number;
+  mentionViolationRetryMinCount?: number;
   signal?: AbortSignal;
 };
 
@@ -200,6 +203,7 @@ export async function extractTranscriptMentions(
   const system = transcriptWindowSystemPrompt();
   const inputSegmentIds = new Set(input.segments.map((segment) => segment.segmentId));
   const violationRetryThreshold = retryThreshold(options?.mentionViolationRetryThreshold);
+  const violationRetryMinCount = retryMinCount(options?.mentionViolationRetryMinCount);
 
   const mentions: Mention[] = [];
   const relations: RawRelation[] = [];
@@ -223,6 +227,7 @@ export async function extractTranscriptMentions(
           compiled,
           inputSegmentIds,
           violationRetryThreshold,
+          violationRetryMinCount,
           signal: options?.signal,
           prompt: buildPrompt({
             window,
@@ -374,14 +379,17 @@ async function extractWindow(args: {
   compiled: CompiledAffixConfig;
   inputSegmentIds: ReadonlySet<string>;
   violationRetryThreshold: number;
+  violationRetryMinCount: number;
   signal?: AbortSignal;
 }): Promise<WindowExtraction> {
   throwIfAborted(args.signal);
   const first = await groundCalledWindow(args);
-  if (!shouldRetry(first.tally, args.violationRetryThreshold)) return first.extraction;
+  if (!shouldRetry(first.tally, args.violationRetryThreshold, args.violationRetryMinCount)) {
+    return first.extraction;
+  }
   throwIfAborted(args.signal);
   const second = await groundCalledWindow(args, first.corrections);
-  if (retryRate(second.tally) >= args.violationRetryThreshold) {
+  if (shouldRetry(second.tally, args.violationRetryThreshold, args.violationRetryMinCount)) {
     second.extraction.warnings.push({
       code: "high_violation_rate",
       windowId: args.window.windowId,
@@ -432,14 +440,21 @@ function retryRate(tally: MentionTally): number {
   return tally.retryWorthy / tally.seen;
 }
 
-function shouldRetry(tally: MentionTally, threshold: number): boolean {
-  return retryRate(tally) >= threshold && tally.retryWorthy > 0;
+function shouldRetry(tally: MentionTally, threshold: number, minCount: number): boolean {
+  return tally.retryWorthy >= minCount && retryRate(tally) >= threshold;
 }
 
 function retryThreshold(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return DEFAULT_MENTION_VIOLATION_RETRY_THRESHOLD;
   if (value < 0) return 0;
   if (value > 1) return 1;
+  return value;
+}
+
+function retryMinCount(value: number | undefined): number {
+  if (value === undefined || !Number.isInteger(value) || value < 1) {
+    return DEFAULT_MENTION_VIOLATION_RETRY_MIN_COUNT;
+  }
   return value;
 }
 

@@ -7,14 +7,17 @@ import {
   isPersonLabel,
 } from "./affix-config";
 import {
+  collapseLongVowels,
   isListedReferringExpression,
   isPartialNameMatch,
   normalizeName,
   normalizePronounToken,
+  readingEditDistance,
   toNameTokens,
   toReadingKey,
   isHiraganaKey,
 } from "./normalize-name";
+import { sanitizeReading } from "./sanitize-mention";
 import { knownEntityId, speakerEntityId } from "./resolve-mentions";
 import type {
   KnownEntity,
@@ -43,6 +46,8 @@ export const PlainTextOverlayMappingSchema = z.object({
   mentionIds: z.array(z.string()),
   segmentIds: z.array(z.string()),
   matchedKey: z.string(),
+  reading: z.string().optional(),
+  relationIds: z.array(z.string()).optional(),
 });
 
 export const PlainTextOverlayCandidateSchema = z.object({
@@ -62,6 +67,7 @@ export const PlainTextOverlayPendingSchema = z.object({
     "ambiguous_reading",
     "ambiguous_pronoun",
     "unresolved_pronoun",
+    "reading_near",
   ]),
   candidates: z.array(PlainTextOverlayCandidateSchema),
 });
@@ -113,9 +119,16 @@ type MapDecision = {
   mentionIds: string[];
   segmentIds: string[];
   matchedKey: string;
+  reading?: string;
+  relationIds?: string[];
 };
 
-type Decision = MapDecision | { kind: "pending"; pending: Pending } | { kind: "unmatched" };
+type SplitDecision = {
+  kind: "split";
+  parts: MapDecision[];
+};
+
+type Decision = MapDecision | SplitDecision | { kind: "pending"; pending: Pending } | { kind: "unmatched" };
 
 const KNOWN_ENTITY_PREFIX = "entity:known:";
 
@@ -131,16 +144,24 @@ export function overlayPlainTextGraph(args: {
   segments: readonly TranscriptSegment[];
   speakers?: readonly TranscriptSpeaker[];
   knownEntities?: readonly KnownEntity[];
+  /** 名前から推定した読み。キーはノードの name。再計算では sourceGraph の properties.reading を使う。 */
+  estimatedReadings?: Readonly<Record<string, string | null>>;
   affixConfig?: readonly LanguageAffixConfig[];
 }): PlainTextOverlay {
   const compiled = compileAffixConfig(args.affixConfig);
   const entities = matchTargets(args.entities, args.speakers ?? [], args.knownEntities ?? [], compiled);
+  const plainTextGraph = withNodeReadings(
+    args.plainTextGraph,
+    args.mentions,
+    args.estimatedReadings ?? {},
+    compiled,
+  );
   const decisions = new Map<string, Decision>();
   const mappings: Mapping[] = [];
   const pending: Pending[] = [];
   const unmatched: z.infer<typeof PlainTextOverlayUnmatchedSchema>[] = [];
 
-  for (const node of args.plainTextGraph.nodes) {
+  for (const node of plainTextGraph.nodes) {
     const decision = decideNode(node, {
       entities,
       mentions: args.mentions,
@@ -150,14 +171,7 @@ export function overlayPlainTextGraph(args: {
     });
     decisions.set(node.id, decision);
     if (decision.kind === "map") {
-      mappings.push({
-        plainNodeId: node.id,
-        entityId: decision.entity.entityId,
-        reason: decision.reason,
-        mentionIds: decision.mentionIds,
-        segmentIds: decision.segmentIds,
-        matchedKey: decision.matchedKey,
-      });
+      mappings.push(mappingFrom(node.id, decision));
     } else if (decision.kind === "pending") {
       pending.push(decision.pending);
     } else {
@@ -165,8 +179,16 @@ export function overlayPlainTextGraph(args: {
     }
   }
 
-  const graphNodes = buildNodes(args.plainTextGraph.nodes, decisions, mappings);
-  const linked = linkRelations(args.plainTextGraph.relationships, decisions);
+  applyPronounSplits(plainTextGraph, decisions, mappings, pending, {
+    entities,
+    mentions: args.mentions,
+    resolutions: args.mentionResolutions,
+    segments: args.segments,
+    compiled,
+  });
+
+  const graphNodes = buildNodes(plainTextGraph.nodes, decisions, mappings);
+  const linked = linkRelations(plainTextGraph.relationships, decisions);
   return {
     status: "ready",
     graph: { nodes: graphNodes, relationships: linked.relationships },
@@ -175,7 +197,7 @@ export function overlayPlainTextGraph(args: {
     unmatched,
     warnings: linked.warnings,
     dedupedRelationIds: linked.dedupedRelationIds,
-    sourceGraph: copyPlainTextGraph(args.plainTextGraph),
+    sourceGraph: copyPlainTextGraph(plainTextGraph),
   };
 }
 
@@ -210,6 +232,264 @@ function copyPlainTextGraph(graph: PlainTextGraph): PlainTextGraph {
       ...(relation.properties !== undefined ? { properties: { ...relation.properties } } : {}),
     })),
   };
+}
+
+function mappingFrom(plainNodeId: string, decision: MapDecision): Mapping {
+  return {
+    plainNodeId,
+    entityId: decision.entity.entityId,
+    reason: decision.reason,
+    mentionIds: decision.mentionIds,
+    segmentIds: decision.segmentIds,
+    matchedKey: decision.matchedKey,
+    ...(decision.reading ? { reading: decision.reading } : {}),
+    ...(decision.relationIds && decision.relationIds.length > 0
+      ? { relationIds: decision.relationIds }
+      : {}),
+  };
+}
+
+function withNodeReadings(
+  graph: PlainTextGraph,
+  mentions: readonly Mention[],
+  estimated: Readonly<Record<string, string | null>>,
+  compiled: CompiledAffixConfig,
+): PlainTextGraph {
+  const personLabels = compilePersonLabels();
+  return {
+    nodes: graph.nodes.map((node) => {
+      const reading =
+        propertyReading(node) ??
+        mentionReading(node, mentions, compiled) ??
+        (isPersonLike(node, personLabels) ? sanitizeReading(estimated[node.name]) : null);
+      if (!reading) return node;
+      return { ...node, properties: { ...(node.properties ?? {}), reading } };
+    }),
+    relationships: graph.relationships.map((relation) => ({
+      ...relation,
+      ...(relation.properties ? { properties: { ...relation.properties } } : {}),
+    })),
+  };
+}
+
+function propertyReading(node: PlainNode): string | null {
+  const raw = node.properties?.reading;
+  return typeof raw === "string" ? sanitizeReading(raw) : null;
+}
+
+function mentionReading(
+  node: PlainNode,
+  mentions: readonly Mention[],
+  compiled: CompiledAffixConfig,
+): string | null {
+  const nameKey = normalizeName(node.name, compiled).key;
+  if (nameKey.length < 2) return null;
+  const folded = new Map<string, string>();
+  for (const mention of mentions) {
+    const surfaceKey = normalizeName(mention.surface, compiled).key;
+    const formKey = mention.normalizedForm ? normalizeName(mention.normalizedForm, compiled).key : "";
+    if (surfaceKey !== nameKey && formKey !== nameKey) continue;
+    const reading = sanitizeReading(mention.reading);
+    const key = reading ? readingKeyOf(reading, compiled) : null;
+    if (reading && key) folded.set(key, reading);
+  }
+  if (folded.size !== 1) return null;
+  return [...folded.values()][0] ?? null;
+}
+
+function isPersonLike(node: PlainNode, personLabels: ReadonlySet<string>): boolean {
+  const label = node.label ?? node.type;
+  if (!label) return true;
+  return isPersonLabel(label, personLabels);
+}
+
+function resolveReading(
+  node: PlainNode,
+  entities: readonly ResolvedEntity[],
+  compiled: CompiledAffixConfig,
+):
+  | { kind: "map"; entity: ResolvedEntity; matchedKey: string; reading: string }
+  | { kind: "pending"; reason: "ambiguous_reading" | "reading_near"; entities: ResolvedEntity[] }
+  | { kind: "none" } {
+  const raw = propertyReading(node) ?? (readingKeyOf(node.name, compiled) ? node.name : null);
+  if (!raw) return { kind: "none" };
+  const full = readingKeyOf(raw, compiled);
+  if (!full) return { kind: "none" };
+  const exact: ResolvedEntity[] = [];
+  const parts: ResolvedEntity[] = [];
+  const near: ResolvedEntity[] = [];
+  for (const entity of entities) {
+    const keys = entityReadingProfiles(entity, compiled);
+    if (keys.fulls.includes(full)) {
+      exact.push(entity);
+      continue;
+    }
+    if (keys.parts.includes(full) || keys.fulls.some((key) => isReadingAffix(full, key))) {
+      parts.push(entity);
+      continue;
+    }
+    if (full.length >= 3 && keys.fulls.some((key) => key.length >= 3 && readingEditDistance(full, key) === 1)) {
+      near.push(entity);
+    }
+  }
+  const reading = propertyReading(node) ?? raw;
+  if (exact.length === 1 && exact[0]) {
+    return { kind: "map", entity: exact[0], matchedKey: full, reading };
+  }
+  if (exact.length > 1) return { kind: "pending", reason: "ambiguous_reading", entities: exact };
+  if (parts.length === 1 && parts[0]) {
+    return { kind: "map", entity: parts[0], matchedKey: full, reading };
+  }
+  if (parts.length > 1) return { kind: "pending", reason: "ambiguous_reading", entities: parts };
+  if (near.length > 0) return { kind: "pending", reason: "reading_near", entities: near };
+  return { kind: "none" };
+}
+
+function entityReadingProfiles(
+  entity: ResolvedEntity,
+  compiled: CompiledAffixConfig,
+): { fulls: string[]; parts: string[] } {
+  const fulls: string[] = [];
+  const parts: string[] = [];
+  for (const raw of [entity.reading ?? "", entity.name, ...entity.aliases]) {
+    const full = readingKeyOf(raw, compiled);
+    if (full) fulls.push(full);
+    const named = normalizeName(raw, compiled);
+    for (const token of toNameTokens(named.display)) {
+      const part = collapseLongVowels(token);
+      if (part.length >= 2 && isHiraganaKey(part) && part !== full) parts.push(part);
+    }
+  }
+  return { fulls: unique(fulls), parts: unique(parts) };
+}
+
+function isReadingAffix(part: string, full: string): boolean {
+  if (part.length < 2 || full.length < part.length + 2) return false;
+  return full.startsWith(part) || full.endsWith(part);
+}
+
+function applyPronounSplits(
+  graph: PlainTextGraph,
+  decisions: Map<string, Decision>,
+  mappings: Mapping[],
+  pending: Pending[],
+  ctx: {
+    entities: readonly ResolvedEntity[];
+    mentions: readonly Mention[];
+    resolutions: Readonly<Record<string, MentionResolution>>;
+    segments: readonly TranscriptSegment[];
+    compiled: CompiledAffixConfig;
+  },
+): void {
+  for (const node of graph.nodes) {
+    const decision = decisions.get(node.id);
+    if (decision?.kind !== "pending") continue;
+    if (
+      decision.pending.reason !== "ambiguous_pronoun" &&
+      decision.pending.reason !== "unresolved_pronoun"
+    ) {
+      continue;
+    }
+    if (!isListedReferringExpression(node.name, ctx.compiled)) continue;
+    const split = splitPronounNode(node, graph.relationships, ctx);
+    if (!split) continue;
+    const index = pending.findIndex((item) => item.plainNodeId === node.id);
+    if (index >= 0) pending.splice(index, 1);
+    if (split.length === 1) {
+      const only = split[0];
+      if (!only) continue;
+      decisions.set(node.id, only);
+      mappings.push(mappingFrom(node.id, only));
+      continue;
+    }
+    decisions.set(node.id, { kind: "split", parts: split });
+    for (const part of split) mappings.push(mappingFrom(node.id, part));
+  }
+}
+
+function splitPronounNode(
+  node: PlainNode,
+  relationships: readonly PlainRelationship[],
+  ctx: {
+    entities: readonly ResolvedEntity[];
+    mentions: readonly Mention[];
+    resolutions: Readonly<Record<string, MentionResolution>>;
+    segments: readonly TranscriptSegment[];
+    compiled: CompiledAffixConfig;
+  },
+): MapDecision[] | null {
+  const touching = relationships.filter(
+    (relation) => relation.sourceId === node.id || relation.targetId === node.id,
+  );
+  if (touching.length === 0) return null;
+  const token = normalizePronounToken(node.name);
+  const grouped = new Map<string, { relationIds: string[]; mentions: Mention[] }>();
+  for (const relation of touching) {
+    const segmentId = segmentIdForRelation(relation, ctx.segments);
+    if (!segmentId) return null;
+    const mentions = ctx.mentions.filter(
+      (mention) =>
+        mention.segmentId === segmentId && normalizePronounToken(mention.surface) === token,
+    );
+    const entityIds = unique(
+      mentions
+        .map((mention) => resolvedEntityId(ctx.resolutions[mention.mentionId]))
+        .filter((entityId): entityId is string => entityId !== null),
+    );
+    if (entityIds.length !== 1) return null;
+    const entityId = entityIds[0];
+    if (!entityId) return null;
+    const group = grouped.get(entityId) ?? { relationIds: [], mentions: [] };
+    group.relationIds.push(relation.id);
+    for (const mention of mentions) {
+      if (!group.mentions.some((item) => item.mentionId === mention.mentionId)) group.mentions.push(mention);
+    }
+    grouped.set(entityId, group);
+  }
+  const parts: MapDecision[] = [];
+  for (const [entityId, group] of grouped) {
+    const entity = ctx.entities.find((item) => item.entityId === entityId);
+    const sample = group.mentions[0];
+    if (!entity || !sample) return null;
+    parts.push({
+      kind: "map",
+      entity,
+      reason: pronounReason(sample, entityId, ctx.compiled),
+      mentionIds: group.mentions.map((mention) => mention.mentionId),
+      segmentIds: unique(group.mentions.map((mention) => mention.segmentId)),
+      matchedKey: token,
+      relationIds: group.relationIds,
+    });
+  }
+  return parts.length > 0 ? parts : null;
+}
+
+function segmentIdForRelation(
+  relation: PlainRelationship,
+  segments: readonly TranscriptSegment[],
+): string | undefined {
+  const properties = relation.properties ?? {};
+  const rawId = properties.segmentId ?? properties.segment_id;
+  if (typeof rawId === "string" && segments.some((segment) => segment.segmentId === rawId)) {
+    return rawId;
+  }
+  const start = finiteNumber(properties.startMs ?? properties.start_ms);
+  if (start !== undefined) {
+    const hits = segments.filter((segment) => segment.startMs <= start && start <= segment.endMs);
+    if (hits.length === 1) return hits[0]?.segmentId;
+  }
+  const quote = typeof properties.quote === "string" ? properties.quote.trim() : "";
+  if (quote.length >= 2) {
+    const hits = segments.filter((segment) => segment.text.includes(quote));
+    if (hits.length === 1) return hits[0]?.segmentId;
+  }
+  return undefined;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  const number =
+    typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
+  return Number.isFinite(number) ? number : undefined;
 }
 
 function decideNode(
@@ -252,6 +532,7 @@ function decideName(
       mentionIds: support.mentionIds,
       segmentIds: support.segmentIds,
       matchedKey: nameKey,
+      reading: propertyReading(node) ?? undefined,
     };
   }
   if (exactName.length > 1) {
@@ -260,25 +541,23 @@ function decideName(
       pending: pendingFromEntities(node, "ambiguous_name", exactName),
     };
   }
-  const exactReading =
-    readingKey === null ? [] : entitiesMatchingReading(entities, readingKey, compiled);
-  if (exactReading.length === 1) {
-    const entity = exactReading[0];
-    if (!entity) return { kind: "unmatched" };
-    const support = supportingMentions(entity, nameKey, readingKey, ctx);
+  const reading = resolveReading(node, entities, compiled);
+  if (reading.kind === "map") {
+    const support = supportingMentions(reading.entity, nameKey, reading.matchedKey, ctx);
     return {
       kind: "map",
-      entity,
+      entity: reading.entity,
       reason: "reading_match",
       mentionIds: support.mentionIds,
       segmentIds: support.segmentIds,
-      matchedKey: readingKey ?? "",
+      matchedKey: reading.matchedKey,
+      reading: reading.reading,
     };
   }
-  if (exactReading.length > 1) {
+  if (reading.kind === "pending") {
     return {
       kind: "pending",
-      pending: pendingFromEntities(node, "ambiguous_reading", exactReading),
+      pending: pendingFromEntities(node, reading.reason, reading.entities),
     };
   }
   const partial = nameKey.length >= 2 ? entitiesPartialName(entities, nameKey, compiled) : [];
@@ -293,6 +572,7 @@ function decideName(
       mentionIds: support.mentionIds,
       segmentIds: support.segmentIds,
       matchedKey: nameKey,
+      reading: propertyReading(node) ?? undefined,
     };
   }
   if (partial.length > 1) {
@@ -479,14 +759,6 @@ function entitiesMatchingName(
   return entities.filter((entity) => entityNameKeys(entity, compiled).includes(key));
 }
 
-function entitiesMatchingReading(
-  entities: readonly ResolvedEntity[],
-  key: string,
-  compiled: CompiledAffixConfig,
-): ResolvedEntity[] {
-  return entities.filter((entity) => entityReadingKeys(entity, compiled).includes(key));
-}
-
 function entitiesPartialName(
   entities: readonly ResolvedEntity[],
   key: string,
@@ -577,23 +849,18 @@ function buildNodes(
   const result: PlainTextOverlay["graph"]["nodes"] = [];
   for (const node of nodes) {
     const decision = decisions.get(node.id);
+    if (decision?.kind === "split") {
+      for (const part of decision.parts) {
+        if (emitted.has(part.entity.entityId)) continue;
+        emitted.add(part.entity.entityId);
+        result.push(mappedNode(part.entity, mappings));
+      }
+      continue;
+    }
     if (decision?.kind === "map") {
       if (emitted.has(decision.entity.entityId)) continue;
       emitted.add(decision.entity.entityId);
-      const related = mappings.filter((mapping) => mapping.entityId === decision.entity.entityId);
-      const properties: Record<string, string> = {
-        plain_node_ids: JSON.stringify(related.map((mapping) => mapping.plainNodeId)),
-        mention_ids: JSON.stringify(unique(related.flatMap((mapping) => mapping.mentionIds))),
-        segment_ids: JSON.stringify(unique(related.flatMap((mapping) => mapping.segmentIds))),
-        reasons: JSON.stringify(unique(related.map((mapping) => mapping.reason))),
-      };
-      if (decision.entity.reading) properties.reading = decision.entity.reading;
-      result.push({
-        id: decision.entity.entityId,
-        name: decision.entity.name,
-        label: decision.entity.label,
-        properties,
-      });
+      result.push(mappedNode(decision.entity, mappings));
       continue;
     }
     const id = emitted.has(node.id) ? `plain:${node.id}` : node.id;
@@ -606,6 +873,27 @@ function buildNodes(
     });
   }
   return result;
+}
+
+function mappedNode(
+  entity: ResolvedEntity,
+  mappings: readonly Mapping[],
+): PlainTextOverlay["graph"]["nodes"][number] {
+  const related = mappings.filter((mapping) => mapping.entityId === entity.entityId);
+  const properties: Record<string, string> = {
+    plain_node_ids: JSON.stringify(related.map((mapping) => mapping.plainNodeId)),
+    mention_ids: JSON.stringify(unique(related.flatMap((mapping) => mapping.mentionIds))),
+    segment_ids: JSON.stringify(unique(related.flatMap((mapping) => mapping.segmentIds))),
+    reasons: JSON.stringify(unique(related.map((mapping) => mapping.reason))),
+  };
+  const reading = related.find((mapping) => mapping.reading)?.reading ?? entity.reading;
+  if (reading) properties.reading = reading;
+  return {
+    id: entity.entityId,
+    name: entity.name,
+    label: entity.label,
+    properties,
+  };
 }
 
 function linkRelations(
@@ -622,8 +910,8 @@ function linkRelations(
   const dedupedRelationIds: string[] = [];
   const ordered = [...relationships].sort((a, b) => compareText(a.id, b.id));
   for (const relation of ordered) {
-    const sourceId = endpointId(relation.sourceId, decisions);
-    const targetId = endpointId(relation.targetId, decisions);
+    const sourceId = endpointId(relation.sourceId, relation.id, decisions);
+    const targetId = endpointId(relation.targetId, relation.id, decisions);
     if (sourceId === targetId) {
       selfIds.push(relation.id);
       continue;
@@ -657,9 +945,17 @@ function linkRelations(
   return { relationships: kept, warnings, dedupedRelationIds };
 }
 
-function endpointId(nodeId: string, decisions: ReadonlyMap<string, Decision>): string {
+function endpointId(
+  nodeId: string,
+  relationId: string,
+  decisions: ReadonlyMap<string, Decision>,
+): string {
   const decision = decisions.get(nodeId);
   if (decision?.kind === "map") return decision.entity.entityId;
+  if (decision?.kind === "split") {
+    const part = decision.parts.find((item) => item.relationIds?.includes(relationId));
+    if (part) return part.entity.entityId;
+  }
   return nodeId;
 }
 
