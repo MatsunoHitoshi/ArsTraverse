@@ -1,0 +1,589 @@
+import { z } from "zod";
+import {
+  type LanguageAffixConfig,
+  type CompiledAffixConfig,
+  DEFAULT_AFFIX_CONFIG,
+  compileAffixConfig,
+} from "./affix-config";
+import {
+  LlmWindowExtractionSchema,
+  type LlmEvidenceDraft,
+  type LlmMentionDraft,
+  type LlmRelationDraft,
+  type LlmWindowExtraction,
+  type TranscriptWindowModelCaller,
+} from "./llm-window-schema";
+
+export type { TranscriptWindowModelCaller };
+import { classifyPronoun, normalizeName, toNameKey } from "./normalize-name";
+import { findQuoteOffset, type QuoteOffset } from "./quote-offset";
+import type {
+  Evidence,
+  ExtractKGFromTranscriptInput,
+  HonorificStripMode,
+  Mention,
+  RawRelation,
+  TranscriptExtraction,
+  TranscriptSpeaker,
+} from "./schema";
+import { DEFAULT_TRANSCRIPT_COREF_MODEL } from "./transcript-model";
+import {
+  splitTranscriptIntoWindows,
+  type TranscriptWindow,
+  type TranscriptWindowSegment,
+} from "./windows";
+
+/** 同期のまま処理する窓数の上限。超えた入力はエラーにし、Job 方式は後続に残す。 */
+export const MAX_TRANSCRIPT_WINDOWS = 32;
+/** 同時にモデルへ投げる窓数の上限。 */
+export const MAX_WINDOW_CONCURRENCY = 4;
+/** 実体表を前の窓から渡すため、既定は 1 窓ずつ。 */
+export const DEFAULT_WINDOW_CONCURRENCY = 1;
+
+export class TranscriptWindowLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TranscriptWindowLimitError";
+  }
+}
+
+export class TranscriptConcurrencyLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TranscriptConcurrencyLimitError";
+  }
+}
+
+export const TranscriptExtractionWarningSchema = z.object({
+  code: z.enum([
+    "quote_not_found",
+    "context_excluded",
+    "segment_not_in_window",
+    "relation_dropped",
+  ]),
+  windowId: z.string(),
+  segmentId: z.string().optional(),
+  detail: z.string(),
+});
+
+export type TranscriptExtractionWarning = z.infer<typeof TranscriptExtractionWarningSchema>;
+
+export type ExtractTranscriptMentionsOptions = {
+  model?: string;
+  maxWindows?: number;
+  windowConcurrency?: number;
+  maxWindowConcurrency?: number;
+  windowMaxTokens?: number;
+  windowContextTokens?: number;
+  affixConfig?: readonly LanguageAffixConfig[];
+};
+
+export type TranscriptWindowPrompt = {
+  windowId: string;
+  honorificStrip: HonorificStripMode;
+  requestNormalizedForm: boolean;
+  knownEntities: { name: string; label: string }[];
+  entityTable: { name: string; label: string }[];
+  affixes: {
+    prefixes: string[];
+    suffixes: string[];
+    firstPerson: string[];
+    secondPerson: string[];
+  };
+  segments: {
+    segmentId: string;
+    role: "primary" | "context";
+    speakerId: string;
+    speakerName: string | null;
+    startMs: number;
+    endMs: number;
+    text: string;
+  }[];
+};
+
+export type TranscriptMentionExtraction = {
+  extraction: TranscriptExtraction;
+  warnings: TranscriptExtractionWarning[];
+  windowCount: number;
+  model: string;
+};
+
+type EntityTableEntry = { name: string; label: string };
+
+const TRANSCRIPT_WINDOW_SYSTEM_PROMPT = `You extract mentions and relations from one window of a speaker-attributed transcript.
+The user message is one JSON object. Return only the structured object described by the schema.
+
+Rules:
+- Do not rewrite the transcript. Do not replace pronouns or other referring expressions with names.
+- Do not output character offsets. Locate every mention by segmentId plus surface, and every evidence by segmentId plus quote. surface and quote must be copied exactly from that segment's text.
+- Emit mentions, relations, and evidences only for segments whose role is "primary".
+- Segments whose role is "context" are background. Do not emit a mention, relation, or evidence whose quote comes from them.
+- Mention kinds are name, pronoun_1st, pronoun_2nd, pronoun_3rd, deixis, and description.
+- Emit referring expressions as mentions with a kind. First-person and second-person forms are listed in affixes. Do not drop them and do not turn them into person-name mentions.
+- A first-person form usually refers to the speaker of that segment. If you suspect it refers to someone other than that speaker, set reflexiveSuspected to true and set extractorConfidence strictly below 0.8. Otherwise set reflexiveSuspected to false.
+- For kind "name", when requestNormalizedForm is true, set normalizedForm to the name with affixes.prefixes and affixes.suffixes removed. When requestNormalizedForm is false, set normalizedForm to null.
+- Set label to a short English PascalCase type, or null when you cannot tell. Relation type is English UPPER_SNAKE_CASE.
+- sourceMentionIndex and targetMentionIndex are indexes into this window's rawMentions. evidenceIndexes and mentionIndexes are indexes into this window's evidences and rawMentions.
+- Use knownEntities and entityTable so the same entity keeps the same normalizedForm and label across windows. Do not copy those lists into mentions unless a primary segment actually refers to them.
+- speakerName may be null. Use speakerId and speakerName only to see who is speaking.
+- If a span is not in the segment text, omit that mention or evidence. Never invent a quote.`;
+
+export function transcriptWindowSystemPrompt(): string {
+  return TRANSCRIPT_WINDOW_SYSTEM_PROMPT;
+}
+
+/**
+ * 発話境界の窓ごとにモデルを呼び、引用からオフセットを確定する。
+ * 見つからない引用と、primary でない発話からの出力は捨てて warnings に残す。
+ * callModel はテストが差し替える。この関数はモデルを構築しない。
+ */
+export async function extractTranscriptMentions(
+  input: ExtractKGFromTranscriptInput,
+  callModel: TranscriptWindowModelCaller,
+  options?: ExtractTranscriptMentionsOptions,
+): Promise<TranscriptMentionExtraction> {
+  const maxConcurrency = options?.maxWindowConcurrency ?? MAX_WINDOW_CONCURRENCY;
+  const concurrency = options?.windowConcurrency ?? DEFAULT_WINDOW_CONCURRENCY;
+  assertConcurrency(concurrency, maxConcurrency);
+  const maxWindows = options?.maxWindows ?? MAX_TRANSCRIPT_WINDOWS;
+  assertMaxWindows(maxWindows);
+
+  const honorificStrip = input.options?.honorificStrip ?? "both";
+  const affixConfig = options?.affixConfig ?? DEFAULT_AFFIX_CONFIG;
+  const compiled = compileAffixConfig(affixConfig);
+  const windows = splitTranscriptIntoWindows(input.segments, {
+    maxTokens: options?.windowMaxTokens,
+    contextTokens: options?.windowContextTokens,
+  });
+  if (windows.length > maxWindows) {
+    throw new TranscriptWindowLimitError(
+      `文字起こしは ${windows.length} 窓に分かれます。同期抽出の上限は ${maxWindows} 窓です。入力を短くするか、後続の Job 方式を待ってください。`,
+    );
+  }
+
+  const speakersById = new Map<string, TranscriptSpeaker>();
+  for (const speaker of input.speakers) {
+    if (!speakersById.has(speaker.speakerId)) speakersById.set(speaker.speakerId, speaker);
+  }
+  const knownEntities = (input.knownEntities ?? []).map((entity) => ({
+    name: entity.name,
+    label: entity.label,
+  }));
+  const affixes = promptAffixes(affixConfig);
+  const system = transcriptWindowSystemPrompt();
+
+  const mentions: Mention[] = [];
+  const relations: RawRelation[] = [];
+  const evidences: Evidence[] = [];
+  const warnings: TranscriptExtractionWarning[] = [];
+  const entityTable: EntityTableEntry[] = [];
+  const seenTable = new Set<string>();
+
+  for (let start = 0; start < windows.length; start += concurrency) {
+    const batch = windows.slice(start, start + concurrency);
+    const snapshot = entityTable.map((entry) => ({ ...entry }));
+    const batchResults = await Promise.all(
+      batch.map((window, offset) =>
+        extractWindow({
+          window,
+          windowIndex: start + offset,
+          callModel,
+          system,
+          honorificStrip,
+          compiled,
+          prompt: buildPrompt({
+            window,
+            honorificStrip,
+            knownEntities,
+            entityTable: snapshot,
+            affixes,
+            speakersById,
+          }),
+        }),
+      ),
+    );
+    for (const result of batchResults) {
+      mentions.push(...result.mentions);
+      relations.push(...result.relations);
+      evidences.push(...result.evidences);
+      warnings.push(...result.warnings);
+      for (const entry of result.tableEntries) addTableEntry(entityTable, seenTable, entry);
+    }
+  }
+
+  return {
+    extraction: { rawMentions: mentions, rawRelations: relations, evidences },
+    warnings,
+    windowCount: windows.length,
+    model: options?.model ?? DEFAULT_TRANSCRIPT_COREF_MODEL,
+  };
+}
+
+function assertMaxWindows(maxWindows: number): void {
+  if (!Number.isInteger(maxWindows) || maxWindows < 1 || maxWindows > MAX_TRANSCRIPT_WINDOWS) {
+    throw new TranscriptWindowLimitError(
+      `同期抽出の窓数上限は 1 から ${MAX_TRANSCRIPT_WINDOWS} です。`,
+    );
+  }
+}
+
+function assertConcurrency(concurrency: number, maxConcurrency: number): void {
+  if (
+    !Number.isInteger(maxConcurrency) ||
+    maxConcurrency < 1 ||
+    maxConcurrency > MAX_WINDOW_CONCURRENCY
+  ) {
+    throw new TranscriptConcurrencyLimitError(
+      `窓の並列数の上限 ${maxConcurrency} は 1 から ${MAX_WINDOW_CONCURRENCY} の範囲で指定してください。`,
+    );
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > maxConcurrency) {
+    throw new TranscriptConcurrencyLimitError(
+      `窓の並列数 ${concurrency} は上限 ${maxConcurrency} を超えています。`,
+    );
+  }
+}
+
+function buildPrompt(args: {
+  window: TranscriptWindow;
+  honorificStrip: HonorificStripMode;
+  knownEntities: EntityTableEntry[];
+  entityTable: EntityTableEntry[];
+  affixes: TranscriptWindowPrompt["affixes"];
+  speakersById: ReadonlyMap<string, TranscriptSpeaker>;
+}): TranscriptWindowPrompt {
+  return {
+    windowId: args.window.windowId,
+    honorificStrip: args.honorificStrip,
+    requestNormalizedForm: args.honorificStrip === "llm" || args.honorificStrip === "both",
+    knownEntities: args.knownEntities,
+    entityTable: args.entityTable,
+    affixes: args.affixes,
+    segments: args.window.segments.map((segment) => {
+      const displayName = args.speakersById.get(segment.speakerId)?.displayName?.trim();
+      return {
+        segmentId: segment.segmentId,
+        role: segment.windowRole,
+        speakerId: segment.speakerId,
+        speakerName: displayName ? displayName : null,
+        startMs: segment.startMs,
+        endMs: segment.endMs,
+        text: segment.text,
+      };
+    }),
+  };
+}
+
+function promptAffixes(configs: readonly LanguageAffixConfig[]): TranscriptWindowPrompt["affixes"] {
+  return {
+    prefixes: uniqueStrings(configs.flatMap((config) => config.prefixes)),
+    suffixes: uniqueStrings(configs.flatMap((config) => config.suffixes)),
+    firstPerson: uniqueStrings(configs.flatMap((config) => config.firstPerson)),
+    secondPerson: uniqueStrings(configs.flatMap((config) => config.secondPerson)),
+  };
+}
+
+function uniqueStrings(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (value.length === 0 || seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+}
+
+type WindowExtraction = {
+  mentions: Mention[];
+  relations: RawRelation[];
+  evidences: Evidence[];
+  warnings: TranscriptExtractionWarning[];
+  tableEntries: EntityTableEntry[];
+};
+
+async function extractWindow(args: {
+  window: TranscriptWindow;
+  windowIndex: number;
+  callModel: TranscriptWindowModelCaller;
+  system: string;
+  prompt: TranscriptWindowPrompt;
+  honorificStrip: HonorificStripMode;
+  compiled: CompiledAffixConfig;
+}): Promise<WindowExtraction> {
+  const drafted = LlmWindowExtractionSchema.parse(
+    await args.callModel({
+      system: args.system,
+      user: JSON.stringify(args.prompt),
+    }),
+  );
+  return groundWindow(args, drafted);
+}
+
+function groundWindow(
+  args: {
+    window: TranscriptWindow;
+    windowIndex: number;
+    honorificStrip: HonorificStripMode;
+    compiled: CompiledAffixConfig;
+  },
+  drafted: LlmWindowExtraction,
+): WindowExtraction {
+  const warnings: TranscriptExtractionWarning[] = [];
+  const primary = new Map<string, TranscriptWindowSegment>();
+  for (const segment of args.window.segments) {
+    if (segment.windowRole === "primary" && !segment.isContext) {
+      primary.set(segment.segmentId, segment);
+    }
+  }
+  const cursors = new Map<string, number>();
+  const mentionIdByIndex = new Map<number, string>();
+  const mentions: Mention[] = [];
+
+  drafted.rawMentions.forEach((draft, index) => {
+    const grounded = groundMention(args, draft, primary, cursors, warnings, mentions.length);
+    if (!grounded) return;
+    mentionIdByIndex.set(index, grounded.mentionId);
+    mentions.push(grounded);
+  });
+
+  const evidenceIdByIndex = new Map<number, string>();
+  const evidences: Evidence[] = [];
+  drafted.evidences.forEach((draft, index) => {
+    const grounded = groundEvidence(
+      args,
+      draft,
+      primary,
+      cursors,
+      warnings,
+      evidences.length,
+      mentionIdByIndex,
+    );
+    if (!grounded) return;
+    evidenceIdByIndex.set(index, grounded.evidenceId);
+    evidences.push(grounded);
+  });
+
+  const relations: RawRelation[] = [];
+  drafted.rawRelations.forEach((draft, index) => {
+    const grounded = groundRelation(
+      args,
+      draft,
+      drafted.rawMentions,
+      index,
+      mentionIdByIndex,
+      evidenceIdByIndex,
+      warnings,
+    );
+    if (grounded) relations.push(grounded);
+  });
+
+  const tableEntries: EntityTableEntry[] = [];
+  for (const mention of mentions) {
+    const entry = tableEntry(mention, args.honorificStrip, args.compiled);
+    if (entry) tableEntries.push(entry);
+  }
+
+  return { mentions, relations, evidences, warnings, tableEntries };
+}
+
+function groundMention(
+  args: { window: TranscriptWindow; windowIndex: number },
+  draft: LlmMentionDraft,
+  primary: ReadonlyMap<string, TranscriptWindowSegment>,
+  cursors: Map<string, number>,
+  warnings: TranscriptExtractionWarning[],
+  sequence: number,
+): Mention | null {
+  const segment = takePrimarySegment(args.window, draft.segmentId, "mention", primary, warnings);
+  if (!segment) return null;
+  const span = takeSpan(segment, draft.surface, cursors);
+  if (!span) {
+    warnings.push({
+      code: "quote_not_found",
+      windowId: args.window.windowId,
+      segmentId: segment.segmentId,
+      detail: "mention surface was not found in the segment",
+    });
+    return null;
+  }
+  const mention: Mention = {
+    mentionId: `m:w${args.windowIndex}:${sequence}`,
+    segmentId: segment.segmentId,
+    speakerId: segment.speakerId,
+    surface: draft.surface,
+    startOffset: span.startOffset,
+    endOffset: span.endOffset,
+    kind: draft.kind,
+  };
+  const normalizedForm = blankToUndefined(draft.normalizedForm);
+  if (normalizedForm !== undefined) mention.normalizedForm = normalizedForm;
+  const label = blankToUndefined(draft.label);
+  if (label !== undefined) mention.label = label;
+  if (draft.extractorConfidence !== null) mention.extractorConfidence = draft.extractorConfidence;
+  if (draft.reflexiveSuspected === true) mention.reflexiveSuspected = true;
+  return mention;
+}
+
+function groundEvidence(
+  args: { window: TranscriptWindow; windowIndex: number },
+  draft: LlmEvidenceDraft,
+  primary: ReadonlyMap<string, TranscriptWindowSegment>,
+  cursors: Map<string, number>,
+  warnings: TranscriptExtractionWarning[],
+  sequence: number,
+  mentionIdByIndex: ReadonlyMap<number, string>,
+): Evidence | null {
+  const segment = takePrimarySegment(args.window, draft.segmentId, "evidence", primary, warnings);
+  if (!segment) return null;
+  const span = takeSpan(segment, draft.quote, cursors);
+  if (!span) {
+    warnings.push({
+      code: "quote_not_found",
+      windowId: args.window.windowId,
+      segmentId: segment.segmentId,
+      detail: "evidence quote was not found in the segment",
+    });
+    return null;
+  }
+  const mentionIds: string[] = [];
+  for (const index of draft.mentionIndexes) {
+    const mentionId = mentionIdByIndex.get(index);
+    if (mentionId !== undefined) mentionIds.push(mentionId);
+  }
+  return {
+    evidenceId: `e:w${args.windowIndex}:${sequence}`,
+    segmentId: segment.segmentId,
+    speakerId: segment.speakerId,
+    startMs: segment.startMs,
+    endMs: segment.endMs,
+    quote: draft.quote,
+    startOffset: span.startOffset,
+    endOffset: span.endOffset,
+    mentionIds,
+  };
+}
+
+function groundRelation(
+  args: { window: TranscriptWindow; windowIndex: number },
+  draft: LlmRelationDraft,
+  mentionDrafts: readonly LlmMentionDraft[],
+  index: number,
+  mentionIdByIndex: ReadonlyMap<number, string>,
+  evidenceIdByIndex: ReadonlyMap<number, string>,
+  warnings: TranscriptExtractionWarning[],
+): RawRelation | null {
+  const type = draft.type.trim();
+  const sourceMentionId = mentionIdByIndex.get(draft.sourceMentionIndex);
+  const targetMentionId = mentionIdByIndex.get(draft.targetMentionIndex);
+  if (type.length === 0 || sourceMentionId === undefined || targetMentionId === undefined) {
+    const sourceDraft = mentionDrafts[draft.sourceMentionIndex];
+    warnings.push({
+      code: "relation_dropped",
+      windowId: args.window.windowId,
+      ...(sourceDraft ? { segmentId: sourceDraft.segmentId } : {}),
+      detail: "relation endpoint was not kept",
+    });
+    return null;
+  }
+  const evidenceIds: string[] = [];
+  for (const evidenceIndex of draft.evidenceIndexes) {
+    const evidenceId = evidenceIdByIndex.get(evidenceIndex);
+    if (evidenceId !== undefined) evidenceIds.push(evidenceId);
+  }
+  return {
+    relationId: `r:w${args.windowIndex}:${index}`,
+    type,
+    sourceMentionId,
+    targetMentionId,
+    evidenceIds,
+  };
+}
+
+function takePrimarySegment(
+  window: TranscriptWindow,
+  segmentId: string,
+  kind: "mention" | "evidence",
+  primary: ReadonlyMap<string, TranscriptWindowSegment>,
+  warnings: TranscriptExtractionWarning[],
+): TranscriptWindowSegment | null {
+  const segment = primary.get(segmentId);
+  if (segment) return segment;
+  const inWindow = window.segments.some((item) => item.segmentId === segmentId);
+  warnings.push({
+    code: inWindow ? "context_excluded" : "segment_not_in_window",
+    windowId: window.windowId,
+    segmentId,
+    detail: inWindow
+      ? `${kind} segment is context and is not extracted`
+      : `${kind} segment is not in this window`,
+  });
+  return null;
+}
+
+function takeSpan(
+  segment: TranscriptWindowSegment,
+  quote: string,
+  cursors: Map<string, number>,
+): QuoteOffset | null {
+  if (quote.length === 0) return null;
+  const key = `${segment.segmentId}\0${quote}`;
+  const from = cursors.get(key) ?? 0;
+  const span = locateQuote(segment.text, quote, from);
+  if (!span || span.endOffset < span.startOffset) return null;
+  cursors.set(key, Math.max(span.endOffset, from + 1));
+  return span;
+}
+
+function locateQuote(text: string, quote: string, searchFrom: number): QuoteOffset | null {
+  if (quote.length === 0) return null;
+  if (searchFrom > 0) {
+    const exactAt = text.indexOf(quote, searchFrom);
+    if (exactAt >= 0) {
+      return { startOffset: exactAt, endOffset: exactAt + quote.length };
+    }
+    const tail = findQuoteOffset(text.slice(searchFrom), quote);
+    if (tail) {
+      return {
+        startOffset: tail.startOffset + searchFrom,
+        endOffset: tail.endOffset + searchFrom,
+      };
+    }
+  }
+  return findQuoteOffset(text, quote, searchFrom > 0 ? searchFrom : undefined);
+}
+
+function tableEntry(
+  mention: Mention,
+  honorificStrip: HonorificStripMode,
+  compiled: CompiledAffixConfig,
+): EntityTableEntry | null {
+  if (mention.kind !== "name") return null;
+  if (classifyPronoun(mention, compiled)) return null;
+  const normalizedForm = mention.normalizedForm?.trim();
+  const source =
+    honorificStrip === "config" || normalizedForm === undefined || normalizedForm.length === 0
+      ? mention.surface
+      : normalizedForm;
+  const normalized = normalizeName(source, compiled, { stripAffixes: honorificStrip !== "llm" });
+  if (normalized.display.length === 0) return null;
+  const label = mention.label?.trim();
+  return { name: normalized.display, label: label && label.length > 0 ? label : "Entity" };
+}
+
+function addTableEntry(
+  table: EntityTableEntry[],
+  seen: Set<string>,
+  entry: EntityTableEntry,
+): void {
+  const key = `${entry.label}\n${toNameKey(entry.name)}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  table.push(entry);
+}
+
+function blankToUndefined(value: string | null): string | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}

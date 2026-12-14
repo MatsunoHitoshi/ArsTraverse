@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { TRPCError } from "@trpc/server";
 import { publicProcedure } from "../trpc";
 import { writeLocalFileFromUrl } from "@/app/_utils/sys/file";
 import { textInspect } from "@/app/_utils/text/text-inspector";
@@ -27,6 +28,14 @@ import {
   ExtractPhase2InputSchema,
   FinalizeGraphInputSchema,
 } from "../schemas/knowledge-graph";
+import {
+  ExtractKGFromTranscriptInputSchema,
+  ResolveMentionsInputSchema,
+  runExtractKGFromTranscript,
+  runResolveTranscriptMentions,
+  TranscriptConcurrencyLimitError,
+  TranscriptWindowLimitError,
+} from "@/server/lib/transcript-coref";
 
 export const extractionProcedures = {
   finalizeGraph: publicProcedure
@@ -485,6 +494,20 @@ Output:`;
       }
     }),
 
+  extractKGFromTranscript: publicProcedure
+    .input(ExtractKGFromTranscriptInputSchema)
+    .mutation(async ({ input }) => {
+      try {
+        return await runExtractKGFromTranscript(input);
+      } catch (error) {
+        throwTranscriptProcedureError(error);
+      }
+    }),
+
+  resolveTranscriptMentions: publicProcedure
+    .input(ResolveMentionsInputSchema)
+    .mutation(({ input }) => runResolveTranscriptMentions(input)),
+
   textInspect: publicProcedure
     .input(TestInspectInputSchema)
     .mutation(async ({ input }) => {
@@ -511,6 +534,20 @@ Output:`;
       }
     }),
 };
+
+function throwTranscriptProcedureError(error: unknown): never {
+  if (
+    error instanceof TranscriptWindowLimitError ||
+    error instanceof TranscriptConcurrencyLimitError
+  ) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+  }
+  console.error("extractKGFromTranscript failed:", error);
+  throw new TRPCError({
+    code: "INTERNAL_SERVER_ERROR",
+    message: "Transcript extraction failed",
+  });
+}
 
 /**
  * プレーンテキストからKGを抽出するサーバ用ヘルパー。
