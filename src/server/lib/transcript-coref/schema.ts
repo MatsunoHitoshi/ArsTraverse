@@ -95,6 +95,8 @@ export const MentionSchema = z
     label: z.string().optional(),
     extractorConfidence: z.number().min(0).max(1).optional(),
     reflexiveSuspected: z.boolean().optional(),
+    /** 抽出器が複数形だと判断したとき true。未指定は設定リストで判定する。 */
+    plural: z.boolean().optional(),
   })
   .superRefine((mention, ctx) => {
     if (mention.endOffset < mention.startOffset) {
@@ -276,6 +278,8 @@ export type ResolveMentionsOptions = {
   emitUnresolved?: boolean;
   honorificStrip?: HonorificStripMode;
   affixConfig?: readonly LanguageAffixConfig[];
+  /** 話者へ統合してよい knownEntity のラベル。未指定は `DEFAULT_PERSON_LABELS`。 */
+  personLabels?: readonly string[];
 };
 
 export type ResolveMentionsInput = {

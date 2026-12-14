@@ -191,17 +191,18 @@ describe("resolveMentions names", () => {
     expect(result.mentionResolutions.m1?.entityId).toBe(knownEntityId("Person", "山田"));
   });
 
-  it("is ambiguous when a speaker and a known entity share the stripped name", () => {
+  it("merges a person known entity into the only speaker with the same name", () => {
     const result = run({
       speakers: [speaker("s1", "山田")],
       segments: [segment("seg1", "s1", "山田さん")],
       knownEntities: [{ name: "山田", label: "Person" }],
       mentions: [mention({ mentionId: "m1", surface: "山田さん", kind: "name" })],
     });
-    expect(result.mentionResolutions.m1?.status).toBe("ambiguous");
-    expect(result.mentionResolutions.m1?.candidates?.map((candidate) => candidate.entityId).sort()).toEqual(
-      [knownEntityId("Person", "山田"), speakerEntityId("s1")].sort(),
-    );
+    expect(result.mentionResolutions.m1).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+    });
+    expect(result.entities.map((entity) => entity.entityId)).toEqual([speakerEntityId("s1")]);
   });
 
   it("follows honorificStrip for mentions and speaker names", () => {
@@ -765,6 +766,180 @@ describe("resolveMentions determinism", () => {
       speakerEntityId("s1"),
       speakerEntityId("s2"),
     ]);
+  });
+});
+
+describe("resolveMentions plural pronouns and speaker known entities", () => {
+  const speakers = [speaker("s1", "山田"), speaker("s2", "田中")];
+  const segments = [segment("seg1", "s1", "自分たちはあなたたちを待っている")];
+
+  it("keeps plural first and second person unresolved and still links singular 自分", () => {
+    const plural = run({
+      speakers,
+      segments,
+      mentions: [
+        mention({ mentionId: "we", surface: "自分たち", kind: "pronoun_1st", extractorConfidence: 0.95 }),
+        mention({
+          mentionId: "you",
+          surface: "あなたたち",
+          kind: "pronoun_2nd",
+          speakerId: "s1",
+          startOffset: 4,
+          endOffset: 9,
+        }),
+        mention({ mentionId: "en", surface: "we", kind: "pronoun_1st", startOffset: 9, endOffset: 11 }),
+        mention({
+          mentionId: "youall",
+          surface: "you all",
+          kind: "pronoun_2nd",
+          startOffset: 12,
+          endOffset: 19,
+        }),
+      ],
+    });
+    expect(plural.mentionResolutions.we).toMatchObject({
+      entityId: null,
+      status: "unresolved",
+      reason: "plural_first_person",
+    });
+    expect(plural.mentionResolutions.we?.candidates?.[0]?.entityId).toBe(speakerEntityId("s1"));
+    expect(plural.mentionResolutions.en?.reason).toBe("plural_first_person");
+    expect(plural.mentionResolutions.you).toMatchObject({
+      entityId: null,
+      status: "unresolved",
+      reason: "plural_second_person",
+    });
+    expect(plural.mentionResolutions.you?.candidates?.[0]?.entityId).toBe(speakerEntityId("s1"));
+    expect(plural.mentionResolutions.youall?.reason).toBe("plural_second_person");
+    expect(plural.graph.nodes.map((node) => node.name)).not.toContain("自分たち");
+    expect(plural.graph.nodes.map((node) => node.name)).not.toContain("あなたたち");
+
+    const singular = run({
+      speakers,
+      segments: [segment("seg1", "s1", "自分はあなたを待つ")],
+      mentions: [
+        mention({ mentionId: "self", surface: "自分", kind: "pronoun_1st", extractorConfidence: 0.95 }),
+        mention({ mentionId: "you", surface: "あなた", kind: "pronoun_2nd", startOffset: 3, endOffset: 6 }),
+      ],
+    });
+    expect(singular.mentionResolutions.self).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      method: "speaker_link",
+    });
+    expect(singular.mentionResolutions.you).toMatchObject({
+      entityId: speakerEntityId("s2"),
+      status: "resolved",
+    });
+  });
+
+  it("holds a mention when the extractor sets plural, and lets a manual link win", () => {
+    const flagged = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "自分")],
+      mentions: [mention({ mentionId: "m1", surface: "自分", kind: "pronoun_1st", plural: true })],
+    });
+    expect(flagged.mentionResolutions.m1).toMatchObject({
+      entityId: null,
+      status: "unresolved",
+      reason: "plural_first_person",
+    });
+
+    const manual = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "自分たち")],
+      mentions: [mention({ mentionId: "m1", surface: "自分たち", kind: "pronoun_1st" })],
+      overrides: { mentionToEntity: { m1: speakerEntityId("s1") } },
+    });
+    expect(manual.mentionResolutions.m1).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      method: "manual",
+    });
+  });
+
+  it("uses the plural suffix list instead of a hardcoded ending", () => {
+    const bare = {
+      language: "ja",
+      prefixes: [],
+      suffixes: [],
+      firstPerson: ["自分"],
+      secondPerson: ["あなた"],
+    };
+    const without = run({
+      speakers: [speaker("s1", "山田"), speaker("s2", "田中")],
+      segments: [segment("seg1", "s1", "自分たち")],
+      mentions: [mention({ mentionId: "m1", surface: "自分たち", kind: "pronoun_1st" })],
+      options: { affixConfig: [bare] },
+    });
+    const withSuffix = run({
+      speakers: [speaker("s1", "山田"), speaker("s2", "田中")],
+      segments: [segment("seg1", "s1", "自分たち")],
+      mentions: [mention({ mentionId: "m1", surface: "自分たち", kind: "pronoun_1st" })],
+      options: { affixConfig: [{ ...bare, pluralSuffixes: ["たち"] }] },
+    });
+    expect(without.mentionResolutions.m1?.status).toBe("resolved");
+    expect(withSuffix.mentionResolutions.m1).toMatchObject({
+      status: "unresolved",
+      reason: "plural_first_person",
+    });
+  });
+
+  it("folds one same-named person known entity into the speaker after renames and aliases", () => {
+    const renamed = run({
+      speakers: [speaker("s1", "佐藤")],
+      segments: [segment("seg1", "s1", "山田さん")],
+      knownEntities: [{ name: "山田", label: "person" }],
+      mentions: [mention({ mentionId: "m1", surface: "山田さん", kind: "name", label: "Person" })],
+      overrides: { speakerRenames: { s1: { displayName: "山田" } } },
+    });
+    expect(renamed.mentionResolutions.m1?.entityId).toBe(speakerEntityId("s1"));
+    expect(renamed.entities).toHaveLength(1);
+
+    const alias = run({
+      speakers: [speaker("s1", "田中", ["山田"])],
+      segments: [segment("seg1", "s1", "山田")],
+      knownEntities: [{ name: "山田", label: "Person" }],
+      mentions: [mention({ mentionId: "m1", surface: "山田", kind: "name" })],
+    });
+    expect(alias.mentionResolutions.m1?.entityId).toBe(speakerEntityId("s1"));
+    expect(alias.entities.map((entity) => entity.entityId)).toEqual([speakerEntityId("s1")]);
+  });
+
+  it("stays ambiguous when two speakers share the name, and does not fold a non-person label", () => {
+    const two = run({
+      speakers: [speaker("s1", "山田"), speaker("s2", "山田")],
+      segments: [segment("seg1", "s1", "山田さん")],
+      knownEntities: [{ name: "山田", label: "Person" }],
+      mentions: [mention({ mentionId: "m1", surface: "山田さん", kind: "name" })],
+    });
+    expect(two.mentionResolutions.m1?.status).toBe("ambiguous");
+    expect(two.mentionResolutions.m1?.candidates?.map((candidate) => candidate.entityId).sort()).toEqual(
+      [knownEntityId("Person", "山田"), speakerEntityId("s1"), speakerEntityId("s2")].sort(),
+    );
+
+    const work = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "山田")],
+      knownEntities: [{ name: "山田", label: "Work" }],
+      mentions: [mention({ mentionId: "m1", surface: "山田", kind: "name" })],
+    });
+    expect(work.mentionResolutions.m1?.status).toBe("ambiguous");
+    expect(work.mentionResolutions.m1?.candidates?.map((candidate) => candidate.entityId).sort()).toEqual(
+      [knownEntityId("Work", "山田"), speakerEntityId("s1")].sort(),
+    );
+
+    const replaced = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "山田")],
+      knownEntities: [{ name: "山田", label: "Person" }],
+      mentions: [mention({ mentionId: "m1", surface: "山田", kind: "name" })],
+      options: { personLabels: ["Human"] },
+    });
+    expect(replaced.mentionResolutions.m1?.status).toBe("ambiguous");
+    expect(replaced.mentionResolutions.m1?.candidates?.map((candidate) => candidate.entityId).sort()).toEqual(
+      [knownEntityId("Person", "山田"), speakerEntityId("s1")].sort(),
+    );
   });
 });
 

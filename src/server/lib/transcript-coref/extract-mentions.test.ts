@@ -31,6 +31,7 @@ const nullable = {
   label: null,
   extractorConfidence: null,
   reflexiveSuspected: null,
+  plural: null,
 };
 
 function readPrompt(user: string): TranscriptWindowPrompt {
@@ -155,6 +156,7 @@ function scripted(request: { user: string }): LlmWindowExtraction {
           normalizedForm: "研究室",
           label: "Organization",
           extractorConfidence: 0.91,
+          plural: true,
         },
       ],
       rawRelations: [
@@ -269,6 +271,8 @@ describe("extractKGFromTranscript", () => {
     assertQuotes(result.extraction, input.segments);
 
     const bySurface = new Map(result.extraction.rawMentions.map((mention) => [mention.surface, mention]));
+    expect(bySurface.get("研究室")?.plural).toBe(true);
+    expect(bySurface.get("自分")?.plural).toBeUndefined();
     const honorific = bySurface.get("山田さん");
     const plain = bySurface.get("山田");
     const self = bySurface.get("自分");
@@ -466,6 +470,9 @@ describe("extractKGFromTranscript", () => {
       suffixes: ["殿"],
       firstPerson: ["余"],
       secondPerson: ["汝"],
+      pluralSuffixes: [],
+      pluralFirstPerson: [],
+      pluralSecondPerson: [],
     });
     expect(calls[0]?.segments[0]?.speakerName).toBeNull();
   });

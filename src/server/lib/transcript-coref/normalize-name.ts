@@ -122,6 +122,35 @@ export function classifyPronoun(
   return null;
 }
 
+/**
+ * 複数形の一人称・二人称。`plural` が true、または設定リストの複数形なら true。
+ * 接尾辞は、その人称の語幹に付いているときだけ見る。
+ */
+export function isPluralPronoun(
+  mention: { surface: string; normalizedForm?: string; plural?: boolean },
+  person: PronounClass,
+  compiled: CompiledAffixConfig,
+): boolean {
+  if (mention.plural === true) return true;
+  if (matchesPluralForm(mention.surface, person, compiled)) return true;
+  const normalized = mention.normalizedForm?.trim();
+  return normalized !== undefined && normalized.length > 0 && matchesPluralForm(normalized, person, compiled);
+}
+
+function matchesPluralForm(raw: string, person: PronounClass, compiled: CompiledAffixConfig): boolean {
+  const token = normalizePronounToken(raw);
+  if (token.length === 0) return false;
+  const listed = person === "first" ? compiled.pluralFirstPerson : compiled.pluralSecondPerson;
+  if (listed.has(token)) return true;
+  const stems = person === "first" ? compiled.firstPerson : compiled.secondPerson;
+  for (const suffix of compiled.pluralSuffixes) {
+    if (!token.endsWith(suffix)) continue;
+    const stem = token.slice(0, token.length - suffix.length);
+    if (stem.length > 0 && stems.has(stem)) return true;
+  }
+  return false;
+}
+
 function containsLatinOrDigit(value: string): boolean {
   return LATIN_OR_DIGIT.test(value);
 }

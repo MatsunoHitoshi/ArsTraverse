@@ -89,6 +89,9 @@ export type TranscriptWindowPrompt = {
     suffixes: string[];
     firstPerson: string[];
     secondPerson: string[];
+    pluralSuffixes: string[];
+    pluralFirstPerson: string[];
+    pluralSecondPerson: string[];
   };
   segments: {
     segmentId: string;
@@ -121,6 +124,7 @@ Rules:
 - Mention kinds are name, pronoun_1st, pronoun_2nd, pronoun_3rd, deixis, and description.
 - Emit referring expressions as mentions with a kind. First-person and second-person forms are listed in affixes. Do not drop them and do not turn them into person-name mentions.
 - A first-person form usually refers to the speaker of that segment. If you suspect it refers to someone other than that speaker, set reflexiveSuspected to true and set extractorConfidence strictly below 0.8. Otherwise set reflexiveSuspected to false.
+- Set plural to true when the mention refers to more than one person. That includes affixes.pluralFirstPerson, affixes.pluralSecondPerson, and a listed first-person or second-person stem plus one of affixes.pluralSuffixes. Otherwise set plural to false. Do not turn a plural form into one person's name.
 - For kind "name", when requestNormalizedForm is true, set normalizedForm to the name with affixes.prefixes and affixes.suffixes removed. When requestNormalizedForm is false, set normalizedForm to null.
 - Set label to a short English PascalCase type, or null when you cannot tell. Relation type is English UPPER_SNAKE_CASE.
 - sourceMentionIndex and targetMentionIndex are indexes into this window's rawMentions. evidenceIndexes and mentionIndexes are indexes into this window's evidences and rawMentions.
@@ -280,6 +284,9 @@ function promptAffixes(configs: readonly LanguageAffixConfig[]): TranscriptWindo
     suffixes: uniqueStrings(configs.flatMap((config) => config.suffixes)),
     firstPerson: uniqueStrings(configs.flatMap((config) => config.firstPerson)),
     secondPerson: uniqueStrings(configs.flatMap((config) => config.secondPerson)),
+    pluralSuffixes: uniqueStrings(configs.flatMap((config) => config.pluralSuffixes ?? [])),
+    pluralFirstPerson: uniqueStrings(configs.flatMap((config) => config.pluralFirstPerson ?? [])),
+    pluralSecondPerson: uniqueStrings(configs.flatMap((config) => config.pluralSecondPerson ?? [])),
   };
 }
 
@@ -422,6 +429,7 @@ function groundMention(
   if (label !== undefined) mention.label = label;
   if (draft.extractorConfidence !== null) mention.extractorConfidence = draft.extractorConfidence;
   if (draft.reflexiveSuspected === true) mention.reflexiveSuspected = true;
+  if (draft.plural === true) mention.plural = true;
   return mention;
 }
 

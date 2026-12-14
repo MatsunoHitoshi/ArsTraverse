@@ -9,6 +9,12 @@ export type LanguageAffixConfig = {
   suffixes: readonly string[];
   firstPerson: readonly string[];
   secondPerson: readonly string[];
+  /** 語幹の後ろに付くと複数になる接尾辞。一人称・二人称の語幹に付いたときだけ複数とみなす。 */
+  pluralSuffixes?: readonly string[];
+  /** 語幹と接尾辞では表せない複数の一人称。 */
+  pluralFirstPerson?: readonly string[];
+  /** 語幹と接尾辞では表せない複数の二人称。 */
+  pluralSecondPerson?: readonly string[];
 };
 
 export type CompiledAffixConfig = {
@@ -16,7 +22,16 @@ export type CompiledAffixConfig = {
   suffixes: readonly string[];
   firstPerson: ReadonlySet<string>;
   secondPerson: ReadonlySet<string>;
+  pluralSuffixes: readonly string[];
+  pluralFirstPerson: ReadonlySet<string>;
+  pluralSecondPerson: ReadonlySet<string>;
 };
+
+/**
+ * 人物を表すラベル。比較は NFKC・trim・小文字化のあとなので、Person と person は同じ。
+ * 呼び出し側は `options.personLabels` でリスト全体を差し替えられる。
+ */
+export const DEFAULT_PERSON_LABELS = ["Person"] as const;
 
 export const DEFAULT_AFFIX_CONFIG: readonly LanguageAffixConfig[] = [
   {
@@ -28,6 +43,7 @@ export const DEFAULT_AFFIX_CONFIG: readonly LanguageAffixConfig[] = [
       "私",
       "僕",
       "俺",
+      "うち",
       "わたし",
       "わたくし",
       "あたし",
@@ -40,6 +56,9 @@ export const DEFAULT_AFFIX_CONFIG: readonly LanguageAffixConfig[] = [
       "俺ら",
     ],
     secondPerson: ["あなた", "君", "きみ", "お前", "おまえ", "あんた", "貴方", "そちら"],
+    pluralSuffixes: ["たち", "達", "ら", "ども"],
+    pluralFirstPerson: ["我々"],
+    pluralSecondPerson: [],
   },
   {
     language: "en",
@@ -47,6 +66,9 @@ export const DEFAULT_AFFIX_CONFIG: readonly LanguageAffixConfig[] = [
     suffixes: ["Jr.", "Sr.", "Jr", "Sr"],
     firstPerson: ["I", "me", "my", "mine", "myself", "we", "us", "our", "ours", "ourselves"],
     secondPerson: ["you", "your", "yours", "yourself", "yourselves"],
+    pluralSuffixes: [],
+    pluralFirstPerson: ["we", "us", "our", "ours", "ourselves"],
+    pluralSecondPerson: ["you all", "you guys", "yourselves", "y'all"],
   },
 ];
 
@@ -107,5 +129,36 @@ export function compileAffixConfig(
         normalizePronounEntry,
       ),
     ),
+    pluralSuffixes: uniqueNonEmpty(
+      configs.flatMap((config) => config.pluralSuffixes ?? []),
+      normalizePronounEntry,
+    ).sort(byLengthThenText),
+    pluralFirstPerson: new Set(
+      uniqueNonEmpty(
+        configs.flatMap((config) => config.pluralFirstPerson ?? []),
+        normalizePronounEntry,
+      ),
+    ),
+    pluralSecondPerson: new Set(
+      uniqueNonEmpty(
+        configs.flatMap((config) => config.pluralSecondPerson ?? []),
+        normalizePronounEntry,
+      ),
+    ),
   };
+}
+
+export function compilePersonLabels(labels: readonly string[] = DEFAULT_PERSON_LABELS): ReadonlySet<string> {
+  const compiled = new Set<string>();
+  for (const label of labels) {
+    const normalized = label.normalize("NFKC").trim().toLowerCase();
+    if (normalized.length === 0) continue;
+    compiled.add(normalized);
+  }
+  return compiled;
+}
+
+export function isPersonLabel(label: string, labels: ReadonlySet<string>): boolean {
+  const normalized = label.normalize("NFKC").trim().toLowerCase();
+  return normalized.length > 0 && labels.has(normalized);
 }

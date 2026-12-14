@@ -1,12 +1,15 @@
 import {
   type CompiledAffixConfig,
   compileAffixConfig,
+  compilePersonLabels,
+  isPersonLabel,
 } from "./affix-config";
 import { buildTranscriptGraph } from "./build-graph";
 import {
   type NormalizedName,
   classifyPronoun,
   isPartialNameMatch,
+  isPluralPronoun,
   normalizeName,
 } from "./normalize-name";
 import type {
@@ -91,6 +94,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
   const resolveSpeakerSelfReference = input.options?.resolveSpeakerSelfReference ?? true;
   const emitUnresolved = input.options?.emitUnresolved ?? true;
   const compiled = compileAffixConfig(input.options?.affixConfig ?? undefined);
+  const personLabels = compilePersonLabels(input.options?.personLabels);
   const stripAffixes = honorificStrip !== "llm";
   const mentions = dedupeMentions(input.extraction.rawMentions);
   const { roster, segmentSpeaker, canonicalSpeakerId } = applySpeakerOverrides(
@@ -113,7 +117,13 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     rankOf.set(mention.mentionId, index);
   });
 
-  const anchors = buildAnchors(roster, input.knownEntities ?? [], compiled, stripAffixes);
+  const anchors = buildAnchors(
+    roster,
+    input.knownEntities ?? [],
+    compiled,
+    stripAffixes,
+    personLabels,
+  );
   const resolutions = new Map<string, MentionResolution>();
   const entities = new Map<string, EntityBuilder>();
 
@@ -400,6 +410,10 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       if (classifyPronoun(mention, compiled) !== "first") continue;
       const selfId = utteranceSpeakerId(mention);
       const candidate = speakerCandidate(selfId);
+      if (isPluralPronoun(mention, "first", compiled)) {
+        resolutions.set(mention.mentionId, unresolved("plural_first_person", candidate));
+        continue;
+      }
       if (!resolveSpeakerSelfReference) {
         resolutions.set(mention.mentionId, unresolved("self_reference_disabled", candidate));
         continue;
@@ -438,6 +452,13 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       if (resolutions.has(mention.mentionId)) continue;
       if (classifyPronoun(mention, compiled) !== "second") continue;
       const selfId = utteranceSpeakerId(mention);
+      if (isPluralPronoun(mention, "second", compiled)) {
+        resolutions.set(
+          mention.mentionId,
+          unresolved("plural_second_person", speakerCandidate(selfId)),
+        );
+        continue;
+      }
       if (rosterList.length === 2) {
         const others = rosterList.filter((speaker) => speaker.speakerId !== selfId);
         const other = others.length === 1 ? others[0] : undefined;
@@ -723,6 +744,7 @@ function buildAnchors(
   knownEntities: readonly KnownEntity[],
   compiled: CompiledAffixConfig,
   stripAffixes: boolean,
+  personLabels: ReadonlySet<string>,
 ): Anchor[] {
   const anchors: Anchor[] = [];
   const speakers = [...roster.values()].sort((a, b) => compareText(a.speakerId, b.speakerId));
@@ -749,9 +771,14 @@ function buildAnchors(
       tokens,
     });
   }
+  const keysBySpeaker = new Map(anchors.map((anchor) => [anchor.speakerId, anchor.keys]));
   for (const known of knownEntities) {
     const form = normalizeName(known.name, compiled, { stripAffixes });
     if (form.key.length === 0) continue;
+    if (isPersonLabel(known.label, personLabels)) {
+      const matches = speakers.filter((speaker) => keysBySpeaker.get(speaker.speakerId)?.has(form.key));
+      if (matches.length === 1) continue;
+    }
     anchors.push({
       entityId: knownEntityId(known.label, form.key),
       name: form.display.length > 0 ? form.display : known.name,

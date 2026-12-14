@@ -14,6 +14,7 @@ export const LlmMentionDraftSchema = z.object({
   label: z.string().nullable(),
   extractorConfidence: z.number().min(0).max(1).nullable(),
   reflexiveSuspected: z.boolean().nullable(),
+  plural: z.boolean().nullable(),
 });
 
 export const LlmEvidenceDraftSchema = z.object({
