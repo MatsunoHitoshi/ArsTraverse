@@ -4,6 +4,7 @@ import {
   TranscriptWindowLimitError,
   transcriptWindowSystemPrompt,
 } from "./extract-mentions";
+import { sanitizeNormalizedForm, sanitizeTypeLabel } from "./sanitize-mention";
 import type { TranscriptWindowModelCaller, TranscriptWindowPrompt } from "./extract-mentions";
 import type { LlmWindowExtraction } from "./llm-window-schema";
 import { createOpenAIWindowCaller } from "./openai-window-caller";
@@ -204,6 +205,136 @@ function limits() {
     windowConcurrency: 1,
   };
 }
+
+describe("mention field sanitation", () => {
+  it("rejects junk labels and punctuation-only forms", () => {
+    expect(sanitizeTypeLabel(":null,")).toBeNull();
+    expect(sanitizeTypeLabel(".")).toBeNull();
+    expect(sanitizeTypeLabel(":speaker")).toBeNull();
+    expect(sanitizeTypeLabel("null")).toBeNull();
+    expect(sanitizeTypeLabel("speaker")).toBeNull();
+    expect(sanitizeTypeLabel("Person")).toBe("Person");
+    expect(sanitizeNormalizedForm(":null,")).toBeNull();
+    expect(sanitizeNormalizedForm(".")).toBeNull();
+    expect(sanitizeNormalizedForm("")).toBeNull();
+    expect(sanitizeNormalizedForm("山田")).toBe("山田");
+  });
+
+  it("drops a segment id that is not in the input", async () => {
+    const callModel: TranscriptWindowModelCaller = async () => ({
+      rawMentions: [
+        { ...nullable, segmentId: "seg-missing-999", surface: "山田", kind: "name", label: "Person", normalizedForm: "山田" },
+        { ...nullable, segmentId: "seg", surface: "田中", kind: "name", label: "Person", normalizedForm: "田中" },
+      ],
+      rawRelations: [],
+      evidences: [],
+    });
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "田中" }],
+    });
+    const result = await runExtractKGFromTranscript(input, {
+      callModel,
+      model: "gpt-5.4-mini",
+      windowMaxTokens: 50,
+      windowContextTokens: 0,
+      mentionViolationRetryThreshold: 0.9,
+    });
+    expect(result.extraction.rawMentions.map((mention) => mention.surface)).toEqual(["田中"]);
+    expect(result.meta.warnings.filter((warning) => warning.code === "unknown_segment_id")).toEqual([
+      expect.objectContaining({ count: 1 }),
+    ]);
+  });
+
+  it("retries a window once when most mentions are invalid", async () => {
+    let calls = 0;
+    const callModel: TranscriptWindowModelCaller = async () => {
+      calls += 1;
+      const broken = calls === 1;
+      return {
+        rawMentions: [
+          {
+            ...nullable,
+            segmentId: broken ? "missing-segment" : "seg",
+            surface: "山田",
+            kind: "name",
+            label: broken ? ":null," : "Person",
+            normalizedForm: broken ? ":null" : "山田",
+          },
+          {
+            ...nullable,
+            segmentId: "seg",
+            surface: "田中",
+            kind: "name",
+            label: broken ? "." : "Person",
+            normalizedForm: broken ? "." : "田中",
+          },
+        ],
+        rawRelations: [],
+        evidences: [],
+      };
+    };
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田と田中" }],
+    });
+    const result = await runExtractKGFromTranscript(input, {
+      callModel,
+      model: "gpt-5.4-mini",
+      windowMaxTokens: 50,
+      windowContextTokens: 0,
+      mentionViolationRetryThreshold: 0.5,
+    });
+    expect(calls).toBe(2);
+    expect(result.extraction.rawMentions.map((mention) => mention.label)).toEqual(["Person", "Person"]);
+    expect(result.meta.warnings.some((warning) => warning.code === "high_violation_rate")).toBe(false);
+    expect(result.graph.nodes.some((node) => node.id.includes("null"))).toBe(false);
+  });
+
+  it("keeps the sanitized window when the retry is still invalid", async () => {
+    let calls = 0;
+    const callModel: TranscriptWindowModelCaller = async () => {
+      calls += 1;
+      return {
+        rawMentions: [
+          {
+            ...nullable,
+            segmentId: "seg",
+            surface: "山田",
+            kind: "name",
+            label: ":null,",
+            normalizedForm: ":null,",
+          },
+        ],
+        rawRelations: [],
+        evidences: [],
+      };
+    };
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田" }],
+    });
+    const result = await runExtractKGFromTranscript(input, {
+      callModel,
+      model: "gpt-5.4-mini",
+      windowMaxTokens: 50,
+      windowContextTokens: 0,
+      mentionViolationRetryThreshold: 0.5,
+    });
+    expect(calls).toBe(2);
+    expect(result.extraction.rawMentions).toHaveLength(1);
+    expect(result.extraction.rawMentions[0]?.label).toBeUndefined();
+    expect(result.extraction.rawMentions[0]?.normalizedForm).toBeUndefined();
+    expect(result.meta.warnings.filter((warning) => warning.code === "invalid_label")).toEqual([
+      expect.objectContaining({ count: 1 }),
+    ]);
+    expect(result.meta.warnings.filter((warning) => warning.code === "invalid_normalized_form")).toEqual([
+      expect.objectContaining({ count: 1 }),
+    ]);
+    expect(result.meta.warnings.some((warning) => warning.code === "high_violation_rate")).toBe(true);
+    expect(result.graph.nodes.some((node) => node.id.includes("null") || node.name.includes("null"))).toBe(false);
+  });
+});
 
 describe("extractKGFromTranscript", () => {
   beforeEach(() => {

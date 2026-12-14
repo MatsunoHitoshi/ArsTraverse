@@ -7,7 +7,7 @@ import type { MentionKind } from "./schema";
 const LEADING_EDGE = /^[\s"'「」『』“”‘’（）()[\]【】<>＜＞〈〉《》]+/u;
 const TRAILING_EDGE = /[\s"'「」『』“”‘’（）()[\]【】<>＜＞〈〉《》]+$/u;
 const KEY_SEPARATOR = /[\s\u3000\u30fb\u00b7\u2027\u2022\u2219\-‐–—―_./／]+/u;
-const LATIN_OR_DIGIT = /[a-z0-9]/i;
+const LONG_VOWEL = /\u30fc/g;
 const ASCII_AFFIX = /^[\u0000-\u007F]+$/u;
 const ASCII_BOUNDARY = /[\s.．]/;
 
@@ -72,14 +72,29 @@ export function stripHonorifics(value: string, compiled: CompiledAffixConfig): s
   return current;
 }
 
+/** カタカナをひらがなにし、長音記号を除く。漢字はそのまま。 */
+export function foldKana(value: string): string {
+  const nfkc = value.normalize("NFKC").toLowerCase();
+  let folded = "";
+  for (const char of nfkc) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0x30a1 && code <= 0x30f6) {
+      folded += String.fromCodePoint(code - 0x60);
+      continue;
+    }
+    folded += char;
+  }
+  return folded.replace(LONG_VOWEL, "");
+}
+
 export function toNameKey(display: string): string {
-  return display.normalize("NFKC").trim().toLowerCase().split(KEY_SEPARATOR).join("");
+  return foldKana(display).trim().split(KEY_SEPARATOR).join("");
 }
 
 export function toNameTokens(display: string): string[] {
   const seen = new Set<string>();
   const tokens: string[] = [];
-  for (const part of display.normalize("NFKC").trim().toLowerCase().split(KEY_SEPARATOR)) {
+  for (const part of foldKana(display).trim().split(KEY_SEPARATOR)) {
     const token = part.trim();
     if (token.length < 2 || seen.has(token)) continue;
     seen.add(token);
@@ -180,8 +195,13 @@ function matchesPluralForm(raw: string, person: PronounClass, compiled: Compiled
   return false;
 }
 
-function containsLatinOrDigit(value: string): boolean {
-  return LATIN_OR_DIGIT.test(value);
+function isIdeographKey(value: string): boolean {
+  if (value.length === 0) return false;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x3400 || code > 0x9fff) return false;
+  }
+  return true;
 }
 
 /**
@@ -197,8 +217,8 @@ export function isPartialNameMatch(
 ): boolean {
   if (mentionKey.length < 2 || mentionKey === anchorKey) return false;
   const cjkPrefix =
-    !containsLatinOrDigit(mentionKey) &&
-    !containsLatinOrDigit(anchorKey) &&
+    isIdeographKey(mentionKey) &&
+    isIdeographKey(anchorKey) &&
     anchorKey.length > mentionKey.length &&
     anchorKey.startsWith(mentionKey);
   if (cjkPrefix) return true;

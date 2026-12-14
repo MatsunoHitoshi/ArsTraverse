@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTranscriptGraph } from "./build-graph";
+import { toNameKey } from "./normalize-name";
 import {
   RESOLUTION_CONFIDENCE,
   knownEntityId,
@@ -1140,6 +1141,58 @@ describe("resolveMentions third person, deixis, and same-entity relations", () =
       speakerEntityId("a"),
       speakerEntityId("c"),
     ]);
+  });
+});
+
+describe("resolveMentions name variants", () => {
+  it("folds kana and matches a name part without guessing different kanji", () => {
+    const kana = run({
+      speakers: [speaker("s1", "司会")],
+      segments: [segment("seg1", "s1", "たつるくんが来た")],
+      knownEntities: [{ name: "タツル・ハタヤマ", label: "Person" }],
+      mentions: [
+        mention({ mentionId: "m1", surface: "たつるくん", kind: "name", label: "Person", endOffset: 5 }),
+      ],
+    });
+    expect(kana.mentionResolutions.m1).toMatchObject({
+      entityId: knownEntityId("Person", toNameKey("タツル・ハタヤマ")),
+      status: "resolved",
+    });
+    expect(kana.entities).toHaveLength(1);
+
+    const differentKanji = run({
+      speakers: [speaker("s1", "青木")],
+      segments: [segment("seg1", "s1", "青樹が来た")],
+      mentions: [mention({ mentionId: "m1", surface: "青樹", kind: "name", label: "Person" })],
+    });
+    expect(differentKanji.mentionResolutions.m1?.entityId).not.toBe(speakerEntityId("s1"));
+
+    const byReading = run({
+      speakers: [speaker("s1", "青木", undefined)],
+      segments: [segment("seg1", "s1", "あおきさん")],
+      mentions: [mention({ mentionId: "m1", surface: "あおきさん", kind: "name", label: "Person" })],
+    });
+    expect(byReading.mentionResolutions.m1?.entityId).not.toBe(speakerEntityId("s1"));
+
+    const withReading = run({
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "あおき" }],
+      segments: [segment("seg1", "s1", "あおきさん")],
+      mentions: [mention({ mentionId: "m1", surface: "あおきさん", kind: "name", label: "Person" })],
+    });
+    expect(withReading.mentionResolutions.m1).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+    });
+
+    const sharedReading = run({
+      speakers: [
+        { speakerId: "s1", displayName: "青木", reading: "あおき" },
+        { speakerId: "s2", displayName: "青樹", reading: "あおき" },
+      ],
+      segments: [segment("seg1", "s1", "あおき")],
+      mentions: [mention({ mentionId: "m1", surface: "あおき", kind: "name", label: "Person" })],
+    });
+    expect(sharedReading.mentionResolutions.m1?.status).toBe("ambiguous");
   });
 });
 

@@ -21,6 +21,7 @@ export {
   normalizePronounToken,
   stripEdges,
   stripHonorifics,
+  foldKana,
   toNameKey,
   toNameTokens,
 } from "./normalize-name";

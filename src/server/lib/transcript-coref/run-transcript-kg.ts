@@ -61,6 +61,7 @@ export async function runExtractKGFromTranscript(
     windowMaxTokens: options?.windowMaxTokens,
     windowContextTokens: options?.windowContextTokens,
     affixConfig: options?.affixConfig,
+    mentionViolationRetryThreshold: options?.mentionViolationRetryThreshold,
   });
   const resolved: MentionResolutionResult = resolveMentions({
     extraction: extracted.extraction,

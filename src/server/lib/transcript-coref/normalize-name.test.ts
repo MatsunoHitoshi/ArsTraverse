@@ -33,7 +33,8 @@ describe("normalizeName", () => {
     expect(normalizeName("山田 太郎", compiled).key).toBe(
       normalizeName("山田太郎", compiled).key,
     );
-    expect(normalizeName("ジャン・ポール", compiled).key).toBe("ジャンポール");
+    expect(normalizeName("ジャン・ポール", compiled).key).toBe("じゃんぽる");
+    expect(normalizeName("タツル", compiled).key).toBe(normalizeName("たつる", compiled).key);
     expect(normalizeName("「山田」", compiled).display).toBe("山田");
     expect(normalizeName("ＹＡＭＡＤＡ", compiled).key).toBe("yamada");
   });

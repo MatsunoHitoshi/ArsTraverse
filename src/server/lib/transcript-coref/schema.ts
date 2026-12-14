@@ -14,6 +14,8 @@ export const TranscriptSpeakerSchema = z.object({
   speakerId: z.string().min(1),
   displayName: z.string().optional(),
   aliases: z.array(z.string()).optional(),
+  /** 表示名とは別の読み。かなで渡す。漢字の異体は、この読みが一致するときだけ結び付く。 */
+  reading: z.string().optional(),
   role: SpeakerRoleSchema.optional(),
   nameConfirmed: z.boolean().optional(),
 });
@@ -30,6 +32,8 @@ export const TranscriptSegmentSchema = z.object({
 export const KnownEntitySchema = z.object({
   name: z.string().min(1),
   label: z.string().min(1),
+  /** 表示名とは別の読み。かなで渡す。 */
+  reading: z.string().optional(),
 });
 
 export const HonorificStripModeSchema = z.enum(["llm", "config", "both"]);

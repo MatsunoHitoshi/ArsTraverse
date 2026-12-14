@@ -18,6 +18,7 @@ import {
 export type { TranscriptWindowModelCaller };
 import { classifyPronoun, normalizeName, toNameKey } from "./normalize-name";
 import { findQuoteOffset, type QuoteOffset } from "./quote-offset";
+import { sanitizeNormalizedForm, sanitizeTypeLabel } from "./sanitize-mention";
 import type {
   Evidence,
   ExtractKGFromTranscriptInput,
@@ -38,6 +39,8 @@ import {
 export const MAX_TRANSCRIPT_WINDOWS = 32;
 /** 同時にモデルへ投げる窓数の上限。 */
 export const MAX_WINDOW_CONCURRENCY = 4;
+/** 壊れたメンションの割合がこれ以上なら、その窓を 1 回だけやり直す。 */
+export const DEFAULT_MENTION_VIOLATION_RETRY_THRESHOLD = 0.25;
 /** 実体表を前の窓から渡すため、既定は 1 窓ずつ。 */
 export const DEFAULT_WINDOW_CONCURRENCY = 1;
 
@@ -62,6 +65,10 @@ export const TranscriptExtractionWarningSchema = z.object({
     "segment_not_in_window",
     "relation_dropped",
     "same_entity_relation",
+    "invalid_label",
+    "invalid_normalized_form",
+    "unknown_segment_id",
+    "high_violation_rate",
   ]),
   windowId: z.string(),
   segmentId: z.string().optional(),
@@ -80,6 +87,7 @@ export type ExtractTranscriptMentionsOptions = {
   windowMaxTokens?: number;
   windowContextTokens?: number;
   affixConfig?: readonly LanguageAffixConfig[];
+  mentionViolationRetryThreshold?: number;
 };
 
 export type TranscriptWindowPrompt = {
@@ -184,6 +192,8 @@ export async function extractTranscriptMentions(
   }));
   const affixes = promptAffixes(affixConfig);
   const system = transcriptWindowSystemPrompt();
+  const inputSegmentIds = new Set(input.segments.map((segment) => segment.segmentId));
+  const violationRetryThreshold = retryThreshold(options?.mentionViolationRetryThreshold);
 
   const mentions: Mention[] = [];
   const relations: RawRelation[] = [];
@@ -204,6 +214,8 @@ export async function extractTranscriptMentions(
           system,
           honorificStrip,
           compiled,
+          inputSegmentIds,
+          violationRetryThreshold,
           prompt: buildPrompt({
             window,
             honorificStrip,
@@ -321,6 +333,14 @@ type WindowExtraction = {
   tableEntries: EntityTableEntry[];
 };
 
+type MentionTally = {
+  seen: number;
+  violating: number;
+  invalidLabel: number;
+  invalidNormalizedForm: number;
+  unknownSegmentId: number;
+};
+
 async function extractWindow(args: {
   window: TranscriptWindow;
   windowIndex: number;
@@ -329,7 +349,33 @@ async function extractWindow(args: {
   prompt: TranscriptWindowPrompt;
   honorificStrip: HonorificStripMode;
   compiled: CompiledAffixConfig;
+  inputSegmentIds: ReadonlySet<string>;
+  violationRetryThreshold: number;
 }): Promise<WindowExtraction> {
+  const first = await groundCalledWindow(args);
+  if (violationRate(first.tally) < args.violationRetryThreshold) return first.extraction;
+  const second = await groundCalledWindow(args);
+  if (violationRate(second.tally) >= args.violationRetryThreshold) {
+    second.extraction.warnings.push({
+      code: "high_violation_rate",
+      windowId: args.window.windowId,
+      detail: "window stayed above the mention violation threshold after one retry",
+      count: second.tally.violating,
+    });
+  }
+  return second.extraction;
+}
+
+async function groundCalledWindow(args: {
+  window: TranscriptWindow;
+  windowIndex: number;
+  callModel: TranscriptWindowModelCaller;
+  system: string;
+  prompt: TranscriptWindowPrompt;
+  honorificStrip: HonorificStripMode;
+  compiled: CompiledAffixConfig;
+  inputSegmentIds: ReadonlySet<string>;
+}): Promise<{ extraction: WindowExtraction; tally: MentionTally }> {
   const drafted = LlmWindowExtractionSchema.parse(
     await args.callModel({
       system: args.system,
@@ -339,16 +385,36 @@ async function extractWindow(args: {
   return groundWindow(args, drafted);
 }
 
+function violationRate(tally: MentionTally): number {
+  if (tally.seen === 0) return 0;
+  return tally.violating / tally.seen;
+}
+
+function retryThreshold(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return DEFAULT_MENTION_VIOLATION_RETRY_THRESHOLD;
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
+}
+
 function groundWindow(
   args: {
     window: TranscriptWindow;
     windowIndex: number;
     honorificStrip: HonorificStripMode;
     compiled: CompiledAffixConfig;
+    inputSegmentIds: ReadonlySet<string>;
   },
   drafted: LlmWindowExtraction,
-): WindowExtraction {
+): { extraction: WindowExtraction; tally: MentionTally } {
   const warnings: TranscriptExtractionWarning[] = [];
+  const tally: MentionTally = {
+    seen: 0,
+    violating: 0,
+    invalidLabel: 0,
+    invalidNormalizedForm: 0,
+    unknownSegmentId: 0,
+  };
   const primary = new Map<string, TranscriptWindowSegment>();
   for (const segment of args.window.segments) {
     if (segment.windowRole === "primary" && !segment.isContext) {
@@ -360,7 +426,7 @@ function groundWindow(
   const mentions: Mention[] = [];
 
   drafted.rawMentions.forEach((draft, index) => {
-    const grounded = groundMention(args, draft, primary, cursors, warnings, mentions.length);
+    const grounded = groundMention(args, draft, primary, cursors, warnings, mentions.length, tally);
     if (!grounded) return;
     mentionIdByIndex.set(index, grounded.mentionId);
     mentions.push(grounded);
@@ -402,18 +468,47 @@ function groundWindow(
     const entry = tableEntry(mention, args.honorificStrip, args.compiled);
     if (entry) tableEntries.push(entry);
   }
+  pushCountWarning(warnings, args.window.windowId, "invalid_label", tally.invalidLabel);
+  pushCountWarning(warnings, args.window.windowId, "invalid_normalized_form", tally.invalidNormalizedForm);
+  pushCountWarning(warnings, args.window.windowId, "unknown_segment_id", tally.unknownSegmentId);
 
-  return { mentions, relations, evidences, warnings, tableEntries };
+  return {
+    extraction: { mentions, relations, evidences, warnings, tableEntries },
+    tally,
+  };
+}
+
+function pushCountWarning(
+  warnings: TranscriptExtractionWarning[],
+  windowId: string,
+  code: "invalid_label" | "invalid_normalized_form" | "unknown_segment_id",
+  count: number,
+): void {
+  if (count <= 0) return;
+  warnings.push({
+    code,
+    windowId,
+    detail: `${count} ${code} violations`,
+    count,
+  });
 }
 
 function groundMention(
-  args: { window: TranscriptWindow; windowIndex: number },
+  args: { window: TranscriptWindow; windowIndex: number; inputSegmentIds: ReadonlySet<string> },
   draft: LlmMentionDraft,
   primary: ReadonlyMap<string, TranscriptWindowSegment>,
   cursors: Map<string, number>,
   warnings: TranscriptExtractionWarning[],
   sequence: number,
+  tally: MentionTally,
 ): Mention | null {
+  tally.seen += 1;
+  let violating = false;
+  if (!args.inputSegmentIds.has(draft.segmentId)) {
+    tally.unknownSegmentId += 1;
+    tally.violating += 1;
+    return null;
+  }
   const segment = takePrimarySegment(args.window, draft.segmentId, "mention", primary, warnings);
   if (!segment) return null;
   const span = takeSpan(segment, draft.surface, cursors);
@@ -435,10 +530,19 @@ function groundMention(
     endOffset: span.endOffset,
     kind: draft.kind,
   };
-  const normalizedForm = blankToUndefined(draft.normalizedForm);
-  if (normalizedForm !== undefined) mention.normalizedForm = normalizedForm;
-  const label = blankToUndefined(draft.label);
-  if (label !== undefined) mention.label = label;
+  const normalizedForm = sanitizeNormalizedForm(draft.normalizedForm);
+  if (draft.normalizedForm !== null && normalizedForm === null) {
+    tally.invalidNormalizedForm += 1;
+    violating = true;
+  }
+  if (normalizedForm !== null) mention.normalizedForm = normalizedForm;
+  const label = sanitizeTypeLabel(draft.label);
+  if (draft.label !== null && label === null) {
+    tally.invalidLabel += 1;
+    violating = true;
+  }
+  if (label !== null) mention.label = label;
+  if (violating) tally.violating += 1;
   if (draft.extractorConfidence !== null) mention.extractorConfidence = draft.extractorConfidence;
   if (draft.reflexiveSuspected === true) mention.reflexiveSuspected = true;
   if (draft.plural === true) mention.plural = true;
@@ -600,10 +704,4 @@ function addTableEntry(
   if (seen.has(key)) return;
   seen.add(key);
   table.push(entry);
-}
-
-function blankToUndefined(value: string | null): string | undefined {
-  if (value === null) return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
 }

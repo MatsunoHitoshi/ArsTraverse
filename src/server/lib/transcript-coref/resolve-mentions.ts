@@ -56,6 +56,7 @@ type MutableSpeaker = {
   speakerId: string;
   displayName?: string;
   aliases: string[];
+  readings: string[];
   sourceSpeakerIds: string[];
 };
 
@@ -862,12 +863,11 @@ function buildAnchors(
     );
     let display = speaker.displayName;
     for (const name of names) {
+      addMatchForms(keys, tokens, name, compiled, stripAffixes);
       const form = normalizeName(name, compiled, { stripAffixes });
-      if (form.key.length === 0) continue;
-      keys.add(form.key);
-      for (const token of form.tokens) tokens.add(token);
       if (!display && form.display.length > 0) display = form.display;
     }
+    for (const reading of speaker.readings) addMatchForms(keys, tokens, reading, compiled, stripAffixes);
     anchors.push({
       entityId: speakerEntityId(speaker.speakerId),
       name: display ?? speaker.speakerId,
@@ -881,19 +881,43 @@ function buildAnchors(
   for (const known of knownEntities) {
     const form = normalizeName(known.name, compiled, { stripAffixes });
     if (form.key.length === 0) continue;
+    const keys = new Set<string>();
+    const tokens = new Set<string>();
+    addMatchForms(keys, tokens, known.name, compiled, stripAffixes);
+    if (known.reading) addMatchForms(keys, tokens, known.reading, compiled, stripAffixes);
     if (isPersonLabel(known.label, personLabels)) {
-      const matches = speakers.filter((speaker) => keysBySpeaker.get(speaker.speakerId)?.has(form.key));
+      const matches = speakers.filter((speaker) => {
+        const speakerKeys = keysBySpeaker.get(speaker.speakerId);
+        if (!speakerKeys) return false;
+        for (const key of keys) {
+          if (speakerKeys.has(key)) return true;
+        }
+        return false;
+      });
       if (matches.length === 1) continue;
     }
     anchors.push({
       entityId: knownEntityId(known.label, form.key),
       name: form.display.length > 0 ? form.display : known.name,
       label: known.label,
-      keys: new Set([form.key]),
-      tokens: new Set(form.tokens),
+      keys,
+      tokens,
     });
   }
   return anchors;
+}
+
+function addMatchForms(
+  keys: Set<string>,
+  tokens: Set<string>,
+  raw: string,
+  compiled: CompiledAffixConfig,
+  stripAffixes: boolean,
+): void {
+  const form = normalizeName(raw, compiled, { stripAffixes });
+  if (form.key.length === 0) return;
+  keys.add(form.key);
+  for (const token of form.tokens) tokens.add(token);
 }
 
 function sealName(builder: EntityBuilder) {
@@ -991,6 +1015,7 @@ function applySpeakerOverrides(
       speakerId: speaker.speakerId,
       displayName: cleanName(speaker.displayName),
       aliases: uniqueStrings(speaker.aliases ?? []),
+      readings: uniqueStrings(speaker.reading ? [speaker.reading] : []),
       sourceSpeakerIds: [speaker.speakerId],
     });
   }
@@ -1026,6 +1051,7 @@ function applySpeakerOverrides(
           speakerId: part.speakerId,
           displayName: cleanName(part.displayName),
           aliases: uniqueStrings(part.aliases ?? []),
+          readings: [],
           sourceSpeakerIds: [part.speakerId],
         });
       } else {
@@ -1073,6 +1099,7 @@ function applySpeakerOverrides(
         ...(from.displayName ? [from.displayName] : []),
         ...from.aliases,
       ]);
+      into.readings = uniqueStrings([...into.readings, ...from.readings]);
       into.sourceSpeakerIds = uniqueStrings([
         into.speakerId,
         ...into.sourceSpeakerIds,
