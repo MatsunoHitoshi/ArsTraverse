@@ -84,7 +84,7 @@ export async function runExtractKGFromTranscript(
       schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION,
       model: extracted.model,
       windowCount: extracted.windowCount,
-      warnings: extracted.warnings,
+      warnings: [...extracted.warnings, ...(resolved.meta.warnings ?? [])],
     },
   });
 }

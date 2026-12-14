@@ -379,7 +379,7 @@ describe("resolveMentions pronouns", () => {
     expect(third.mentionResolutions.m1).toMatchObject({
       entityId: null,
       status: "unresolved",
-      reason: "unresolved_mention",
+      reason: "referring_unresolved",
     });
     expect(custom.mentionResolutions.dialect?.entityId).toBe(speakerEntityId("s1"));
     expect(custom.mentionResolutions.plain?.entityId).toBe(nameEntityId("Entity", "私"));
@@ -809,7 +809,9 @@ describe("resolveMentions plural pronouns and speaker known entities", () => {
       status: "unresolved",
       reason: "plural_second_person",
     });
-    expect(plural.mentionResolutions.you?.candidates?.[0]?.entityId).toBe(speakerEntityId("s1"));
+    expect(plural.mentionResolutions.you?.candidates?.map((candidate) => candidate.entityId)).toEqual([
+      speakerEntityId("s2"),
+    ]);
     expect(plural.mentionResolutions.youall?.reason).toBe("plural_second_person");
     expect(plural.graph.nodes.map((node) => node.name)).not.toContain("自分たち");
     expect(plural.graph.nodes.map((node) => node.name)).not.toContain("あなたたち");
@@ -940,6 +942,204 @@ describe("resolveMentions plural pronouns and speaker known entities", () => {
     expect(replaced.mentionResolutions.m1?.candidates?.map((candidate) => candidate.entityId).sort()).toEqual(
       [knownEntityId("Person", "山田"), speakerEntityId("s1")].sort(),
     );
+  });
+});
+
+describe("resolveMentions third person, deixis, and same-entity relations", () => {
+  it("does not create an entity from a third-person or deictic normalizedForm", () => {
+    const third = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "彼は来た")],
+      mentions: [
+        mention({
+          mentionId: "he",
+          surface: "彼",
+          kind: "pronoun_3rd",
+          normalizedForm: "彼",
+          label: "Person",
+        }),
+      ],
+    });
+    expect(third.mentionResolutions.he).toMatchObject({
+      entityId: null,
+      status: "unresolved",
+      reason: "referring_unresolved",
+    });
+    expect(third.entities).toEqual([]);
+    expect(third.graph.nodes).toEqual([]);
+
+    const deixis = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "これは大きい")],
+      mentions: [
+        mention({ mentionId: "this", surface: "これ", kind: "deixis", normalizedForm: "これ" }),
+      ],
+    });
+    expect(deixis.mentionResolutions.this).toMatchObject({
+      entityId: null,
+      status: "unresolved",
+      reason: "referring_unresolved",
+    });
+    expect(deixis.entities).toEqual([]);
+  });
+
+  it("links a third person only when normalizedForm uniquely names an existing entity", () => {
+    const linked = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "彼は来た")],
+      mentions: [
+        mention({
+          mentionId: "he",
+          surface: "彼",
+          kind: "pronoun_3rd",
+          normalizedForm: "山田",
+          label: "Person",
+        }),
+      ],
+    });
+    expect(linked.mentionResolutions.he).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      reason: "existing_entity",
+    });
+    expect(linked.entities.map((entity) => entity.entityId)).toEqual([speakerEntityId("s1")]);
+
+    const ambiguous = run({
+      speakers: [speaker("s1", "山田"), speaker("s2", "山田")],
+      segments: [segment("seg1", "s1", "彼")],
+      mentions: [
+        mention({ mentionId: "he", surface: "彼", kind: "pronoun_3rd", normalizedForm: "山田" }),
+      ],
+    });
+    expect(ambiguous.mentionResolutions.he?.status).toBe("unresolved");
+    expect(ambiguous.mentionResolutions.he?.entityId).toBeNull();
+    expect(ambiguous.entities).toEqual([]);
+    expect(ambiguous.mentionResolutions.he?.candidates?.map((candidate) => candidate.entityId).sort()).toEqual(
+      [speakerEntityId("s1"), speakerEntityId("s2")].sort(),
+    );
+
+    const manual = run({
+      speakers: [speaker("s1", "山田")],
+      segments: [segment("seg1", "s1", "彼")],
+      mentions: [mention({ mentionId: "he", surface: "彼", kind: "pronoun_3rd", normalizedForm: "彼" })],
+      overrides: { mentionToEntity: { he: speakerEntityId("s1") } },
+    });
+    expect(manual.mentionResolutions.he).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      method: "manual",
+    });
+  });
+
+  it("drops coreference self-loops and warns on other same-entity relations", () => {
+    const speakers = [speaker("s1", "山田"), speaker("s2", "田中")];
+    const segments = [segment("seg1", "s1", "自分は山田です")];
+    const mentions = [
+      mention({ mentionId: "self", surface: "自分", kind: "pronoun_1st", extractorConfidence: 0.95 }),
+      mention({
+        mentionId: "name",
+        surface: "山田",
+        kind: "name",
+        label: "Person",
+        startOffset: 3,
+        endOffset: 5,
+      }),
+    ];
+    const coref = run({
+      speakers,
+      segments,
+      mentions,
+      relations: [
+        {
+          relationId: "coref",
+          type: "COREFERS_TO",
+          sourceMentionId: "self",
+          targetMentionId: "name",
+          evidenceIds: ["e1"],
+        },
+      ],
+    });
+    expect(coref.mentionResolutions.self?.entityId).toBe(speakerEntityId("s1"));
+    expect(coref.mentionResolutions.name?.entityId).toBe(speakerEntityId("s1"));
+    expect(coref.graph.relationships).toEqual([]);
+    expect(coref.unresolvedRelations).toEqual([]);
+    expect(coref.meta.warnings).toBeUndefined();
+
+    const loop = run({
+      speakers,
+      segments,
+      mentions,
+      relations: [
+        {
+          relationId: "work",
+          type: "WORKS_AT",
+          sourceMentionId: "self",
+          targetMentionId: "name",
+          evidenceIds: ["e1"],
+        },
+        {
+          relationId: "knows",
+          type: "KNOWS",
+          sourceMentionId: "name",
+          targetMentionId: "self",
+          evidenceIds: ["e1"],
+        },
+      ],
+    });
+    expect(loop.graph.relationships).toEqual([]);
+    expect(loop.unresolvedRelations).toEqual([]);
+    expect(loop.meta.warnings).toEqual([
+      expect.objectContaining({
+        code: "same_entity_relation",
+        count: 2,
+        relationIds: ["knows", "work"],
+      }),
+    ]);
+
+    const distinct = run({
+      speakers,
+      segments,
+      mentions: [
+        mention({ mentionId: "a", surface: "山田", kind: "name", label: "Person" }),
+        mention({
+          mentionId: "b",
+          surface: "田中",
+          kind: "name",
+          label: "Person",
+          speakerId: "s2",
+          startOffset: 2,
+          endOffset: 4,
+        }),
+      ],
+      relations: [
+        {
+          relationId: "knows",
+          type: "KNOWS",
+          sourceMentionId: "a",
+          targetMentionId: "b",
+          evidenceIds: ["e1"],
+        },
+      ],
+    });
+    expect(distinct.graph.relationships.map((relation) => relation.type)).toEqual(["KNOWS"]);
+    expect(distinct.meta.warnings).toBeUndefined();
+  });
+
+  it("offers every other effective speaker as a plural second-person candidate", () => {
+    const result = run({
+      speakers: [speaker("a", "山田"), speaker("b", "田中"), speaker("c", "佐藤")],
+      segments: [segment("seg1", "b", "あなたたち")],
+      mentions: [mention({ mentionId: "you", surface: "あなたたち", kind: "pronoun_2nd", speakerId: "b" })],
+    });
+    expect(result.mentionResolutions.you).toMatchObject({
+      entityId: null,
+      status: "unresolved",
+      reason: "plural_second_person",
+    });
+    expect(result.mentionResolutions.you?.candidates?.map((candidate) => candidate.entityId)).toEqual([
+      speakerEntityId("a"),
+      speakerEntityId("c"),
+    ]);
   });
 });
 

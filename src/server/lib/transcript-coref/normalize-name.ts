@@ -137,6 +137,35 @@ export function isPluralPronoun(
   return normalized !== undefined && normalized.length > 0 && matchesPluralForm(normalized, person, compiled);
 }
 
+/** 設定リスト上の代名詞・直示。語幹に複数接尾辞が付いた形も含む。 */
+export function isListedReferringExpression(value: string, compiled: CompiledAffixConfig): boolean {
+  const token = normalizePronounToken(value);
+  if (token.length === 0) return false;
+  if (
+    compiled.thirdPerson.has(token) ||
+    compiled.deixis.has(token) ||
+    compiled.firstPerson.has(token) ||
+    compiled.secondPerson.has(token) ||
+    compiled.pluralFirstPerson.has(token) ||
+    compiled.pluralSecondPerson.has(token)
+  ) {
+    return true;
+  }
+  for (const suffix of compiled.pluralSuffixes) {
+    if (!token.endsWith(suffix)) continue;
+    const stem = token.slice(0, token.length - suffix.length);
+    if (stem.length === 0) continue;
+    if (
+      compiled.thirdPerson.has(stem) ||
+      compiled.firstPerson.has(stem) ||
+      compiled.secondPerson.has(stem)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function matchesPluralForm(raw: string, person: PronounClass, compiled: CompiledAffixConfig): boolean {
   const token = normalizePronounToken(raw);
   if (token.length === 0) return false;

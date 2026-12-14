@@ -1,8 +1,11 @@
 export {
   DEFAULT_AFFIX_CONFIG,
+  DEFAULT_COREF_RELATION_TYPES,
   DEFAULT_PERSON_LABELS,
   compileAffixConfig,
+  compileCorefRelationTypes,
   compilePersonLabels,
+  isCorefRelationType,
   isPersonLabel,
 } from "./affix-config";
 export type { CompiledAffixConfig, LanguageAffixConfig } from "./affix-config";
@@ -11,6 +14,7 @@ export { buildTranscriptGraph } from "./build-graph";
 
 export {
   classifyPronoun,
+  isListedReferringExpression,
   isPluralPronoun,
   isPartialNameMatch,
   normalizeName,

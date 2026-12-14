@@ -1,6 +1,7 @@
 import {
   type CompiledAffixConfig,
   compileAffixConfig,
+  compileCorefRelationTypes,
   compilePersonLabels,
   isPersonLabel,
 } from "./affix-config";
@@ -8,6 +9,7 @@ import { buildTranscriptGraph } from "./build-graph";
 import {
   type NormalizedName,
   classifyPronoun,
+  isListedReferringExpression,
   isPartialNameMatch,
   isPluralPronoun,
   normalizeName,
@@ -198,6 +200,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
 
   applyManual();
   applyNames();
+  applyReferringExpressions();
   applyFirstPerson();
   applySecondPerson();
   fillUnresolved();
@@ -222,14 +225,28 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     mentionResolutions,
     rawRelations: input.extraction.rawRelations,
     emitUnresolved,
+    corefRelationTypes: compileCorefRelationTypes(input.options?.corefRelationTypes),
   });
+  const sameEntityWarning =
+    graph.sameEntityRelationIds.length === 0
+      ? undefined
+      : {
+          code: "same_entity_relation" as const,
+          windowId: "",
+          detail: `${graph.sameEntityRelationIds.length} relations joined the same entity and were dropped`,
+          count: graph.sameEntityRelationIds.length,
+          relationIds: graph.sameEntityRelationIds,
+        };
 
   return {
     entities: entityList,
     mentionResolutions,
     graph: graph.graph,
     unresolvedRelations: graph.unresolvedRelations,
-    meta: { schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION },
+    meta: {
+      schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION,
+      ...(sameEntityWarning ? { warnings: [sameEntityWarning] } : {}),
+    },
   };
 
   function applyManual() {
@@ -455,7 +472,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       if (isPluralPronoun(mention, "second", compiled)) {
         resolutions.set(
           mention.mentionId,
-          unresolved("plural_second_person", speakerCandidate(selfId)),
+          unresolved("plural_second_person", addresseeCandidates(selfId)),
         );
         continue;
       }
@@ -642,6 +659,85 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     return undefined;
   }
 
+  function addresseeCandidates(selfId: string): EntityCandidate[] {
+    return [...roster.values()]
+      .filter((speaker) => speaker.speakerId !== selfId)
+      .sort((a, b) => compareText(a.speakerId, b.speakerId))
+      .map((speaker) => ({
+        entityId: speakerEntityId(speaker.speakerId),
+        name: speakerName(speaker),
+        label: PERSON_LABEL,
+      }));
+  }
+
+  function applyReferringExpressions() {
+    for (const mention of ranked) {
+      if (resolutions.has(mention.mentionId)) continue;
+      if (mention.kind !== "pronoun_3rd" && mention.kind !== "deixis") continue;
+      const normalized = mention.normalizedForm?.trim() ?? "";
+      const surfaceKey = normalizeName(mention.surface, compiled, { stripAffixes: false }).key;
+      const form = normalized.length > 0 ? prepare(normalized) : undefined;
+      const sameAsSurface =
+        form === undefined || form.key.length === 0 || form.key === surfaceKey;
+      const listed =
+        isListedReferringExpression(mention.surface, compiled) && sameAsSurface
+          ? true
+          : normalized.length > 0 && isListedReferringExpression(normalized, compiled);
+      if (form === undefined || sameAsSurface || listed) {
+        resolutions.set(mention.mentionId, unresolved("referring_unresolved"));
+        continue;
+      }
+      const matches = matchExisting(form.key, mentionLabel(mention));
+      if (matches.length === 1) {
+        const only = matches[0];
+        if (!only) continue;
+        const builder = ensureAnchorEntity({
+          entityId: only.entityId,
+          name: only.name,
+          label: only.label,
+          keys: new Set([form.key]),
+          tokens: new Set(form.tokens),
+          speakerId: only.entityId.startsWith(SPEAKER_ENTITY_PREFIX)
+            ? only.entityId.slice(SPEAKER_ENTITY_PREFIX.length)
+            : undefined,
+        });
+        remember(builder, mention, form.display, rankOf.get(mention.mentionId) ?? 0);
+        resolutions.set(mention.mentionId, {
+          entityId: builder.entityId,
+          status: "resolved",
+          method: "exact",
+          confidence: RESOLUTION_CONFIDENCE.exact,
+          reason: "existing_entity",
+        });
+        continue;
+      }
+      resolutions.set(
+        mention.mentionId,
+        unresolved("referring_unresolved", matches.length > 1 ? matches : undefined),
+      );
+    }
+  }
+
+  function matchExisting(key: string, label: string | undefined): EntityCandidate[] {
+    const found = new Map<string, EntityCandidate>();
+    for (const anchor of anchors) {
+      if (!anchor.keys.has(key) || !labelCompatible(label, anchor.label)) continue;
+      found.set(anchor.entityId, { entityId: anchor.entityId, name: anchor.name, label: anchor.label });
+    }
+    for (const builder of entities.values()) {
+      if (found.has(builder.entityId) || !labelCompatible(label, builder.label)) continue;
+      const fromId = nameKeyFromEntityId(builder.entityId);
+      const fromName = builder.name.length > 0 ? prepare(builder.name).key : "";
+      if (fromId !== key && fromName !== key) continue;
+      found.set(builder.entityId, {
+        entityId: builder.entityId,
+        name: builder.name.length > 0 ? builder.name : key,
+        label: builder.label,
+      });
+    }
+    return [...found.values()].sort((a, b) => compareText(a.entityId, b.entityId));
+  }
+
   function speakerCandidate(speakerId: string): EntityCandidate[] | undefined {
     const speaker = roster.get(speakerId);
     if (!speaker) return undefined;
@@ -685,10 +781,20 @@ function unresolved(reason: string, candidates?: EntityCandidate[]): MentionReso
 }
 
 function isNameTarget(mention: Mention, compiled: CompiledAffixConfig): boolean {
+  if (mention.kind === "pronoun_3rd" || mention.kind === "deixis") return false;
   const pronoun = classifyPronoun(mention, compiled);
   if (pronoun === "first" || pronoun === "second") return false;
   if (mention.kind === "name") return true;
   return mention.normalizedForm !== undefined && mention.normalizedForm.trim() !== "";
+}
+
+function nameKeyFromEntityId(entityId: string): string | null {
+  const prefix = "entity:name:";
+  if (!entityId.startsWith(prefix)) return null;
+  const rest = entityId.slice(prefix.length);
+  const separator = rest.indexOf(":");
+  if (separator < 0) return null;
+  return rest.slice(separator + 1);
 }
 
 function mentionLabel(mention: Mention): string | undefined {

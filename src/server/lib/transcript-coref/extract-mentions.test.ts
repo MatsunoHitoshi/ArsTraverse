@@ -473,6 +473,8 @@ describe("extractKGFromTranscript", () => {
       pluralSuffixes: [],
       pluralFirstPerson: [],
       pluralSecondPerson: [],
+      thirdPerson: [],
+      deixis: [],
     });
     expect(calls[0]?.segments[0]?.speakerName).toBeNull();
   });

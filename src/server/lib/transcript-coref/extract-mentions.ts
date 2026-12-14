@@ -3,6 +3,7 @@ import {
   type LanguageAffixConfig,
   type CompiledAffixConfig,
   DEFAULT_AFFIX_CONFIG,
+  DEFAULT_COREF_RELATION_TYPES,
   compileAffixConfig,
 } from "./affix-config";
 import {
@@ -60,10 +61,13 @@ export const TranscriptExtractionWarningSchema = z.object({
     "context_excluded",
     "segment_not_in_window",
     "relation_dropped",
+    "same_entity_relation",
   ]),
   windowId: z.string(),
   segmentId: z.string().optional(),
   detail: z.string(),
+  count: z.number().int().nonnegative().optional(),
+  relationIds: z.array(z.string()).optional(),
 });
 
 export type TranscriptExtractionWarning = z.infer<typeof TranscriptExtractionWarningSchema>;
@@ -92,7 +96,10 @@ export type TranscriptWindowPrompt = {
     pluralSuffixes: string[];
     pluralFirstPerson: string[];
     pluralSecondPerson: string[];
+    thirdPerson: string[];
+    deixis: string[];
   };
+  corefRelationTypes: string[];
   segments: {
     segmentId: string;
     role: "primary" | "context";
@@ -125,6 +132,8 @@ Rules:
 - Emit referring expressions as mentions with a kind. First-person and second-person forms are listed in affixes. Do not drop them and do not turn them into person-name mentions.
 - A first-person form usually refers to the speaker of that segment. If you suspect it refers to someone other than that speaker, set reflexiveSuspected to true and set extractorConfidence strictly below 0.8. Otherwise set reflexiveSuspected to false.
 - Set plural to true when the mention refers to more than one person. That includes affixes.pluralFirstPerson, affixes.pluralSecondPerson, and a listed first-person or second-person stem plus one of affixes.pluralSuffixes. Otherwise set plural to false. Do not turn a plural form into one person's name.
+- For pronoun_3rd and deixis, set normalizedForm only when it is the real name of someone already mentioned or listed. Never copy the surface into normalizedForm, and never put a pronoun or deictic word from affixes.thirdPerson or affixes.deixis there.
+- Do not emit coreference or identity relations. Relation types listed in corefRelationTypes are not rawRelations. A pronoun and a name that refer to the same person are two mentions, not an edge.
 - For kind "name", when requestNormalizedForm is true, set normalizedForm to the name with affixes.prefixes and affixes.suffixes removed. When requestNormalizedForm is false, set normalizedForm to null.
 - Set label to a short English PascalCase type, or null when you cannot tell. Relation type is English UPPER_SNAKE_CASE.
 - sourceMentionIndex and targetMentionIndex are indexes into this window's rawMentions. evidenceIndexes and mentionIndexes are indexes into this window's evidences and rawMentions.
@@ -263,6 +272,7 @@ function buildPrompt(args: {
     knownEntities: args.knownEntities,
     entityTable: args.entityTable,
     affixes: args.affixes,
+    corefRelationTypes: [...DEFAULT_COREF_RELATION_TYPES],
     segments: args.window.segments.map((segment) => {
       const displayName = args.speakersById.get(segment.speakerId)?.displayName?.trim();
       return {
@@ -287,6 +297,8 @@ function promptAffixes(configs: readonly LanguageAffixConfig[]): TranscriptWindo
     pluralSuffixes: uniqueStrings(configs.flatMap((config) => config.pluralSuffixes ?? [])),
     pluralFirstPerson: uniqueStrings(configs.flatMap((config) => config.pluralFirstPerson ?? [])),
     pluralSecondPerson: uniqueStrings(configs.flatMap((config) => config.pluralSecondPerson ?? [])),
+    thirdPerson: uniqueStrings(configs.flatMap((config) => config.thirdPerson ?? [])),
+    deixis: uniqueStrings(configs.flatMap((config) => config.deixis ?? [])),
   };
 }
 

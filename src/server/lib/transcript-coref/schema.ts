@@ -241,6 +241,17 @@ export const MentionResolutionResultSchema = z.object({
   unresolvedRelations: z.array(UnresolvedRelationSchema),
   meta: z.object({
     schemaVersion: z.literal(TRANSCRIPT_COREF_SCHEMA_VERSION),
+    warnings: z
+      .array(
+        z.object({
+          code: z.literal("same_entity_relation"),
+          windowId: z.string(),
+          detail: z.string(),
+          count: z.number().int().nonnegative(),
+          relationIds: z.array(z.string()),
+        }),
+      )
+      .optional(),
   }),
 });
 
@@ -280,6 +291,8 @@ export type ResolveMentionsOptions = {
   affixConfig?: readonly LanguageAffixConfig[];
   /** 話者へ統合してよい knownEntity のラベル。未指定は `DEFAULT_PERSON_LABELS`。 */
   personLabels?: readonly string[];
+  /** 共参照・同一性の関係型。未指定は `DEFAULT_COREF_RELATION_TYPES`。 */
+  corefRelationTypes?: readonly string[];
 };
 
 export type ResolveMentionsInput = {
