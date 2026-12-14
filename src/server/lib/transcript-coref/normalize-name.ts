@@ -87,8 +87,67 @@ export function foldKana(value: string): string {
   return folded.replace(LONG_VOWEL, "");
 }
 
+const LONG_VOWEL_PAIRS: readonly (readonly [string, string])[] = [
+  ["おお", "お"],
+  ["おう", "お"],
+  ["ええ", "え"],
+  ["えい", "え"],
+  ["いい", "い"],
+  ["うう", "う"],
+];
+
+/** ひらがなの長音を一音に畳む。漢字はそのまま。比較専用で、表示名は変えない。 */
+export function collapseLongVowels(value: string): string {
+  let current = value;
+  let previous = "";
+  while (current !== previous) {
+    previous = current;
+    for (const [from, to] of LONG_VOWEL_PAIRS) {
+      current = current.split(from).join(to);
+    }
+  }
+  return current;
+}
+
 export function toNameKey(display: string): string {
   return foldKana(display).trim().split(KEY_SEPARATOR).join("");
+}
+
+/** 読みの比較キー。かなを畳み、長音を落とす。 */
+export function toReadingKey(
+  raw: string,
+  compiled: CompiledAffixConfig = compileAffixConfig(),
+  options?: { stripAffixes?: boolean },
+): string {
+  const named = normalizeName(raw, compiled, options);
+  return collapseLongVowels(named.key);
+}
+
+export function isHiraganaKey(value: string): boolean {
+  return /^[\u3041-\u3096]+$/u.test(value);
+}
+
+export function readingEditDistance(left: string, right: string): number {
+  if (left === right) return 0;
+  const a = [...left];
+  const b = [...right];
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, index) => index);
+  const next = new Array<number>(b.length + 1);
+  for (let i = 1; i <= a.length; i += 1) {
+    next[0] = i;
+    const leftChar = a[i - 1];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = leftChar === b[j - 1] ? 0 : 1;
+      const insert = (next[j - 1] ?? 0) + 1;
+      const remove = (prev[j] ?? 0) + 1;
+      const replace = (prev[j - 1] ?? 0) + cost;
+      next[j] = Math.min(insert, remove, replace);
+    }
+    for (let j = 0; j <= b.length; j += 1) prev[j] = next[j] ?? 0;
+  }
+  return prev[b.length] ?? 0;
 }
 
 export function toNameTokens(display: string): string[] {

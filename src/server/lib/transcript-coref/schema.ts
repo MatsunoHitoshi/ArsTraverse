@@ -101,6 +101,8 @@ export const MentionSchema = z
     reflexiveSuspected: z.boolean().optional(),
     /** 抽出器が複数形だと判断したとき true。未指定は設定リストで判定する。 */
     plural: z.boolean().optional(),
+    /** 名前メンションのひらがなの読み。漢字の異体は、この読みが一致するときだけ結び付く。 */
+    reading: z.string().optional(),
   })
   .superRefine((mention, ctx) => {
     if (mention.endOffset < mention.startOffset) {
@@ -209,6 +211,8 @@ export const ResolvedEntitySchema = z.object({
   aliases: z.array(z.string()),
   speakerIds: z.array(z.string()),
   mentionIds: z.array(z.string()),
+  /** 照合に使った読み。無いときは null。 */
+  reading: z.string().nullable(),
 });
 
 export const CorefGraphNodeSchema = z.object({

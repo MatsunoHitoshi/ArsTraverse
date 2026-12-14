@@ -89,6 +89,7 @@ function entityProperties(entity: ResolvedEntity): Record<string, string> {
   if (entity.aliases.length > 0) {
     properties.aliases = JSON.stringify(entity.aliases);
   }
+  if (entity.reading) properties.reading = entity.reading;
   return properties;
 }
 

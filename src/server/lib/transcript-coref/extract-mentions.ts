@@ -12,13 +12,14 @@ import {
   type LlmMentionDraft,
   type LlmRelationDraft,
   type LlmWindowExtraction,
+  TRANSCRIPT_MENTION_LABELS,
   type TranscriptWindowModelCaller,
 } from "./llm-window-schema";
 
 export type { TranscriptWindowModelCaller };
 import { classifyPronoun, normalizeName, toNameKey } from "./normalize-name";
 import { findQuoteOffset, type QuoteOffset } from "./quote-offset";
-import { sanitizeNormalizedForm, sanitizeTypeLabel } from "./sanitize-mention";
+import { sanitizeNormalizedForm, sanitizeReading, sanitizeTypeLabel } from "./sanitize-mention";
 import type {
   Evidence,
   ExtractKGFromTranscriptInput,
@@ -41,8 +42,8 @@ export const MAX_TRANSCRIPT_WINDOWS = 32;
 export const MAX_WINDOW_CONCURRENCY = 4;
 /** 壊れたメンションの割合がこれ以上なら、その窓を 1 回だけやり直す。 */
 export const DEFAULT_MENTION_VIOLATION_RETRY_THRESHOLD = 0.25;
-/** 実体表を前の窓から渡すため、既定は 1 窓ずつ。 */
-export const DEFAULT_WINDOW_CONCURRENCY = 1;
+/** 既定の並列数。上限 MAX_WINDOW_CONCURRENCY 以内。実体表はバッチの直前までを共有する。 */
+export const DEFAULT_WINDOW_CONCURRENCY = 4;
 
 export class TranscriptWindowLimitError extends Error {
   constructor(message: string) {
@@ -88,6 +89,7 @@ export type ExtractTranscriptMentionsOptions = {
   windowContextTokens?: number;
   affixConfig?: readonly LanguageAffixConfig[];
   mentionViolationRetryThreshold?: number;
+  signal?: AbortSignal;
 };
 
 export type TranscriptWindowPrompt = {
@@ -108,6 +110,7 @@ export type TranscriptWindowPrompt = {
     deixis: string[];
   };
   corefRelationTypes: string[];
+  allowedLabels: readonly string[];
   segments: {
     segmentId: string;
     role: "primary" | "context";
@@ -143,7 +146,10 @@ Rules:
 - For pronoun_3rd and deixis, set normalizedForm only when it is the real name of someone already mentioned or listed. Never copy the surface into normalizedForm, and never put a pronoun or deictic word from affixes.thirdPerson or affixes.deixis there.
 - Do not emit coreference or identity relations. Relation types listed in corefRelationTypes are not rawRelations. A pronoun and a name that refer to the same person are two mentions, not an edge.
 - For kind "name", when requestNormalizedForm is true, set normalizedForm to the name with affixes.prefixes and affixes.suffixes removed. When requestNormalizedForm is false, set normalizedForm to null.
-- Set label to a short English PascalCase type, or null when you cannot tell. Relation type is English UPPER_SNAKE_CASE.
+- Set label to one of allowedLabels, or null. Never use punctuation, and never the words null or speaker.
+- Set normalizedForm to a real name, or null. Never punctuation, and never the words null or speaker.
+- For kind "name", set reading to hiragana. Convert katakana to hiragana and drop the long-vowel mark. Use null when the reading is unknown. Do not put kanji in reading.
+- If the user message has corrections, fix every listed mention. Do not repeat a rejected label, normalizedForm, or segmentId. Relation type is English UPPER_SNAKE_CASE.
 - sourceMentionIndex and targetMentionIndex are indexes into this window's rawMentions. evidenceIndexes and mentionIndexes are indexes into this window's evidences and rawMentions.
 - Use knownEntities and entityTable so the same entity keeps the same normalizedForm and label across windows. Do not copy those lists into mentions unless a primary segment actually refers to them.
 - speakerName may be null. Use speakerId and speakerName only to see who is speaking.
@@ -203,6 +209,7 @@ export async function extractTranscriptMentions(
   const seenTable = new Set<string>();
 
   for (let start = 0; start < windows.length; start += concurrency) {
+    throwIfAborted(options?.signal);
     const batch = windows.slice(start, start + concurrency);
     const snapshot = entityTable.map((entry) => ({ ...entry }));
     const batchResults = await Promise.all(
@@ -216,6 +223,7 @@ export async function extractTranscriptMentions(
           compiled,
           inputSegmentIds,
           violationRetryThreshold,
+          signal: options?.signal,
           prompt: buildPrompt({
             window,
             honorificStrip,
@@ -285,6 +293,7 @@ function buildPrompt(args: {
     entityTable: args.entityTable,
     affixes: args.affixes,
     corefRelationTypes: [...DEFAULT_COREF_RELATION_TYPES],
+    allowedLabels: TRANSCRIPT_MENTION_LABELS,
     segments: args.window.segments.map((segment) => {
       const displayName = args.speakersById.get(segment.speakerId)?.displayName?.trim();
       return {
@@ -336,10 +345,24 @@ type WindowExtraction = {
 type MentionTally = {
   seen: number;
   violating: number;
+  retryWorthy: number;
   invalidLabel: number;
   invalidNormalizedForm: number;
   unknownSegmentId: number;
 };
+
+type MentionCorrection = {
+  surface: string;
+  segmentId: string;
+  problems: string[];
+};
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return;
+  const error = new Error("Transcript extraction was cancelled");
+  error.name = "AbortError";
+  throw error;
+}
 
 async function extractWindow(args: {
   window: TranscriptWindow;
@@ -351,43 +374,66 @@ async function extractWindow(args: {
   compiled: CompiledAffixConfig;
   inputSegmentIds: ReadonlySet<string>;
   violationRetryThreshold: number;
+  signal?: AbortSignal;
 }): Promise<WindowExtraction> {
+  throwIfAborted(args.signal);
   const first = await groundCalledWindow(args);
-  if (violationRate(first.tally) < args.violationRetryThreshold) return first.extraction;
-  const second = await groundCalledWindow(args);
-  if (violationRate(second.tally) >= args.violationRetryThreshold) {
+  if (!shouldRetry(first.tally, args.violationRetryThreshold)) return first.extraction;
+  throwIfAborted(args.signal);
+  const second = await groundCalledWindow(args, first.corrections);
+  if (retryRate(second.tally) >= args.violationRetryThreshold) {
     second.extraction.warnings.push({
       code: "high_violation_rate",
       windowId: args.window.windowId,
-      detail: "window stayed above the mention violation threshold after one retry",
-      count: second.tally.violating,
+      detail: "window stayed above the mention violation threshold after one corrective retry",
+      count: second.tally.retryWorthy,
     });
   }
   return second.extraction;
 }
 
-async function groundCalledWindow(args: {
-  window: TranscriptWindow;
-  windowIndex: number;
-  callModel: TranscriptWindowModelCaller;
-  system: string;
-  prompt: TranscriptWindowPrompt;
-  honorificStrip: HonorificStripMode;
-  compiled: CompiledAffixConfig;
-  inputSegmentIds: ReadonlySet<string>;
-}): Promise<{ extraction: WindowExtraction; tally: MentionTally }> {
+async function groundCalledWindow(
+  args: {
+    window: TranscriptWindow;
+    windowIndex: number;
+    callModel: TranscriptWindowModelCaller;
+    system: string;
+    prompt: TranscriptWindowPrompt;
+    honorificStrip: HonorificStripMode;
+    compiled: CompiledAffixConfig;
+    inputSegmentIds: ReadonlySet<string>;
+    signal?: AbortSignal;
+  },
+  corrections?: readonly MentionCorrection[],
+): Promise<{ extraction: WindowExtraction; tally: MentionTally; corrections: MentionCorrection[] }> {
+  const user =
+    corrections === undefined
+      ? args.prompt
+      : {
+          ...args.prompt,
+          corrections: {
+            allowedLabels: TRANSCRIPT_MENTION_LABELS,
+            primarySegmentIds: [...args.inputSegmentIds],
+            mentions: corrections,
+          },
+        };
   const drafted = LlmWindowExtractionSchema.parse(
     await args.callModel({
       system: args.system,
-      user: JSON.stringify(args.prompt),
+      user: JSON.stringify(user),
+      signal: args.signal,
     }),
   );
   return groundWindow(args, drafted);
 }
 
-function violationRate(tally: MentionTally): number {
+function retryRate(tally: MentionTally): number {
   if (tally.seen === 0) return 0;
-  return tally.violating / tally.seen;
+  return tally.retryWorthy / tally.seen;
+}
+
+function shouldRetry(tally: MentionTally, threshold: number): boolean {
+  return retryRate(tally) >= threshold && tally.retryWorthy > 0;
 }
 
 function retryThreshold(value: number | undefined): number {
@@ -406,11 +452,13 @@ function groundWindow(
     inputSegmentIds: ReadonlySet<string>;
   },
   drafted: LlmWindowExtraction,
-): { extraction: WindowExtraction; tally: MentionTally } {
+): { extraction: WindowExtraction; tally: MentionTally; corrections: MentionCorrection[] } {
   const warnings: TranscriptExtractionWarning[] = [];
+  const corrections: MentionCorrection[] = [];
   const tally: MentionTally = {
     seen: 0,
     violating: 0,
+    retryWorthy: 0,
     invalidLabel: 0,
     invalidNormalizedForm: 0,
     unknownSegmentId: 0,
@@ -426,7 +474,16 @@ function groundWindow(
   const mentions: Mention[] = [];
 
   drafted.rawMentions.forEach((draft, index) => {
-    const grounded = groundMention(args, draft, primary, cursors, warnings, mentions.length, tally);
+    const grounded = groundMention(
+      args,
+      draft,
+      primary,
+      cursors,
+      warnings,
+      mentions.length,
+      tally,
+      corrections,
+    );
     if (!grounded) return;
     mentionIdByIndex.set(index, grounded.mentionId);
     mentions.push(grounded);
@@ -475,6 +532,7 @@ function groundWindow(
   return {
     extraction: { mentions, relations, evidences, warnings, tableEntries },
     tally,
+    corrections,
   };
 }
 
@@ -501,12 +559,20 @@ function groundMention(
   warnings: TranscriptExtractionWarning[],
   sequence: number,
   tally: MentionTally,
+  corrections: MentionCorrection[],
 ): Mention | null {
   tally.seen += 1;
-  let violating = false;
+  const problems: string[] = [];
+  let retryWorthy = false;
   if (!args.inputSegmentIds.has(draft.segmentId)) {
     tally.unknownSegmentId += 1;
     tally.violating += 1;
+    tally.retryWorthy += 1;
+    corrections.push({
+      surface: draft.surface,
+      segmentId: draft.segmentId,
+      problems: ["segmentId is not in the input"],
+    });
     return null;
   }
   const segment = takePrimarySegment(args.window, draft.segmentId, "mention", primary, warnings);
@@ -533,16 +599,23 @@ function groundMention(
   const normalizedForm = sanitizeNormalizedForm(draft.normalizedForm);
   if (draft.normalizedForm !== null && normalizedForm === null) {
     tally.invalidNormalizedForm += 1;
-    violating = true;
+    retryWorthy = true;
+    problems.push("normalizedForm must be a real name or null");
   }
   if (normalizedForm !== null) mention.normalizedForm = normalizedForm;
   const label = sanitizeTypeLabel(draft.label);
   if (draft.label !== null && label === null) {
     tally.invalidLabel += 1;
-    violating = true;
+    problems.push("label must be one of allowedLabels or null");
   }
   if (label !== null) mention.label = label;
-  if (violating) tally.violating += 1;
+  const reading = sanitizeReading(draft.reading);
+  if (reading !== null) mention.reading = reading;
+  if (problems.length > 0) {
+    tally.violating += 1;
+    if (retryWorthy) tally.retryWorthy += 1;
+    corrections.push({ surface: draft.surface, segmentId: draft.segmentId, problems });
+  }
   if (draft.extractorConfidence !== null) mention.extractorConfidence = draft.extractorConfidence;
   if (draft.reflexiveSuspected === true) mention.reflexiveSuspected = true;
   if (draft.plural === true) mention.plural = true;

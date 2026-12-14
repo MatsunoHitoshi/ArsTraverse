@@ -248,8 +248,10 @@ describe("mention field sanitation", () => {
 
   it("retries a window once when most mentions are invalid", async () => {
     let calls = 0;
-    const callModel: TranscriptWindowModelCaller = async () => {
+    const users: string[] = [];
+    const callModel: TranscriptWindowModelCaller = async (request) => {
       calls += 1;
+      users.push(request.user);
       const broken = calls === 1;
       return {
         rawMentions: [
@@ -286,9 +288,63 @@ describe("mention field sanitation", () => {
       mentionViolationRetryThreshold: 0.5,
     });
     expect(calls).toBe(2);
+    expect(users[1]).toContain("corrections");
     expect(result.extraction.rawMentions.map((mention) => mention.label)).toEqual(["Person", "Person"]);
     expect(result.meta.warnings.some((warning) => warning.code === "high_violation_rate")).toBe(false);
     expect(result.graph.nodes.some((node) => node.id.includes("null"))).toBe(false);
+  });
+
+  it("does not retry when only labels are invalid", async () => {
+    let calls = 0;
+    const callModel: TranscriptWindowModelCaller = async () => {
+      calls += 1;
+      return {
+        rawMentions: [
+          { ...nullable, segmentId: "seg", surface: "山田", kind: "name", label: ":null,", normalizedForm: "山田" },
+        ],
+        rawRelations: [],
+        evidences: [],
+      };
+    };
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田" }],
+    });
+    const result = await runExtractKGFromTranscript(input, {
+      callModel,
+      model: "gpt-5.4-mini",
+      windowMaxTokens: 50,
+      windowContextTokens: 0,
+      mentionViolationRetryThreshold: 0.25,
+    });
+    expect(calls).toBe(1);
+    expect(result.extraction.rawMentions[0]?.label).toBeUndefined();
+    expect(result.meta.warnings.some((warning) => warning.code === "invalid_label")).toBe(true);
+    expect(result.meta.warnings.some((warning) => warning.code === "high_violation_rate")).toBe(false);
+  });
+
+  it("stops when the request is aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let calls = 0;
+    const callModel: TranscriptWindowModelCaller = async () => {
+      calls += 1;
+      return { rawMentions: [], rawRelations: [], evidences: [] };
+    };
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田" }],
+    });
+    await expect(
+      runExtractKGFromTranscript(input, {
+        callModel,
+        model: "gpt-5.4-mini",
+        windowMaxTokens: 50,
+        windowContextTokens: 0,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls).toBe(0);
   });
 
   it("keeps the sanitized window when the retry is still invalid", async () => {

@@ -2,6 +2,7 @@ import { ChatOpenAI } from "@langchain/openai";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import {
   LlmWindowExtractionSchema,
+  LlmWindowExtractionStrictSchema,
   type TranscriptWindowModelCaller,
 } from "./llm-window-schema";
 import { defaultTranscriptCorefReasoningEffort } from "./transcript-model";
@@ -34,14 +35,15 @@ function createChatModel(model: string, reasoningEffort: string): ChatOpenAI {
 
 export function createOpenAIWindowCaller(model: string): TranscriptWindowModelCaller {
   const chat = createChatModel(model, defaultTranscriptCorefReasoningEffort());
-  const structured = chat.withStructuredOutput(LlmWindowExtractionSchema, {
+  const structured = chat.withStructuredOutput(LlmWindowExtractionStrictSchema, {
     name: "transcript_window_extraction",
+    strict: true,
   });
-  return async ({ system, user }) => {
-    const raw: unknown = await structured.invoke([
-      new SystemMessage(system),
-      new HumanMessage(user),
-    ]);
+  return async ({ system, user, signal }) => {
+    const raw: unknown = await structured.invoke(
+      [new SystemMessage(system), new HumanMessage(user)],
+      { signal },
+    );
     return LlmWindowExtractionSchema.parse(raw);
   };
 }

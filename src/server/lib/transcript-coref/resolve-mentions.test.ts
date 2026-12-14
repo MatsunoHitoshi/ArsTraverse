@@ -1193,6 +1193,67 @@ describe("resolveMentions name variants", () => {
       mentions: [mention({ mentionId: "m1", surface: "あおき", kind: "name", label: "Person" })],
     });
     expect(sharedReading.mentionResolutions.m1?.status).toBe("ambiguous");
+
+    const kanji = run({
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
+      segments: [segment("seg1", "s1", "大月さんが来た")],
+      mentions: [
+        mention({
+          mentionId: "m1",
+          surface: "大月さん",
+          kind: "name",
+          label: "Person",
+          reading: "おおつき",
+        }),
+      ],
+    });
+    expect(kanji.mentionResolutions.m1).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      reason: "reading_match",
+    });
+    expect(kanji.entities[0]?.reading).toBe("おおつき");
+    expect(kanji.graph.nodes[0]?.properties.reading).toBe("おおつき");
+
+    const droppedVowel = run({
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
+      segments: [segment("seg1", "s1", "おつきさん")],
+      mentions: [mention({ mentionId: "m1", surface: "おつきさん", kind: "name", label: "Person" })],
+    });
+    expect(droppedVowel.mentionResolutions.m1).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+    });
+
+    const noReading = run({
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
+      segments: [segment("seg1", "s1", "大月さん")],
+      mentions: [mention({ mentionId: "m1", surface: "大月さん", kind: "name", label: "Person" })],
+    });
+    expect(noReading.mentionResolutions.m1?.entityId).not.toBe(speakerEntityId("s1"));
+
+    const near = run({
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
+      segments: [segment("seg1", "s1", "大月さん")],
+      mentions: [
+        mention({
+          mentionId: "m1",
+          surface: "大月さん",
+          kind: "name",
+          label: "Person",
+          reading: "おおとき",
+        }),
+      ],
+    });
+    expect(near.mentionResolutions.m1).toMatchObject({
+      status: "ambiguous",
+      reason: "reading_near",
+      entityId: null,
+    });
+    expect(near.mentionResolutions.m1?.candidates?.map((candidate) => candidate.entityId)).toEqual([
+      speakerEntityId("s1"),
+    ]);
+    expect(near.entities).toHaveLength(0);
   });
 });
 
@@ -1207,6 +1268,7 @@ describe("buildTranscriptGraph", () => {
           aliases: [],
           speakerIds: ["s1"],
           mentionIds: ["m1"],
+          reading: null,
         },
       ],
       mentionResolutions: {

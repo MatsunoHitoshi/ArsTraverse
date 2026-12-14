@@ -496,9 +496,9 @@ Output:`;
 
   extractKGFromTranscript: publicProcedure
     .input(ExtractKGFromTranscriptInputSchema)
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       try {
-        return await runExtractKGFromTranscript(input);
+        return await runExtractKGFromTranscript(input, { signal: ctx.signal });
       } catch (error) {
         throwTranscriptProcedureError(error);
       }
@@ -536,6 +536,12 @@ Output:`;
 };
 
 function throwTranscriptProcedureError(error: unknown): never {
+  if (error instanceof Error && error.name === "AbortError") {
+    throw new TRPCError({
+      code: "CLIENT_CLOSED_REQUEST",
+      message: "Transcript extraction was cancelled",
+    });
+  }
   if (
     error instanceof TranscriptWindowLimitError ||
     error instanceof TranscriptConcurrencyLimitError
