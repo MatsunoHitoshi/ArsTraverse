@@ -6,6 +6,7 @@ import {
 } from "./extract-mentions";
 import type { TranscriptWindowModelCaller } from "./llm-window-schema";
 import { createOpenAIWindowCaller } from "./openai-window-caller";
+import { overlayPlainTextGraph, PlainTextOverlaySchema, unavailablePlainTextOverlay } from "./overlay-plaintext";
 import { resolveMentions } from "./resolve-mentions";
 import {
   CorefGraphNodeSchema,
@@ -16,12 +17,16 @@ import {
   TranscriptExtractionSchema,
   UnresolvedRelationSchema,
   type ExtractKGFromTranscriptInput,
+  type Mention,
   type MentionResolutionResult,
+  type PlainTextGraph,
 } from "./schema";
 import { defaultTranscriptCorefModel } from "./transcript-model";
 
 export type RunExtractKGFromTranscriptOptions = ExtractTranscriptMentionsOptions & {
   callModel?: TranscriptWindowModelCaller;
+  /** `overlayPlainText` が true のときだけ呼ぶ。既存のプレーンテキスト抽出をそのまま渡す。 */
+  extractPlainText?: (text: string) => Promise<PlainTextGraph | null>;
 };
 
 export const ExtractKGFromTranscriptResultSchema = z.object({
@@ -33,6 +38,7 @@ export const ExtractKGFromTranscriptResultSchema = z.object({
     relationships: z.array(CorefGraphRelationshipSchema),
   }),
   unresolvedRelations: z.array(UnresolvedRelationSchema),
+  plainTextOverlay: PlainTextOverlaySchema.optional(),
   meta: z.object({
     schemaVersion: z.literal(TRANSCRIPT_COREF_SCHEMA_VERSION),
     model: z.string(),
@@ -76,17 +82,50 @@ export async function runExtractKGFromTranscript(
       affixConfig: options?.affixConfig,
     },
   });
+  const plainTextOverlay = input.options?.overlayPlainText
+    ? await overlayFromPlainText(input, extracted.extraction.rawMentions, resolved, options)
+    : undefined;
   return ExtractKGFromTranscriptResultSchema.parse({
     extraction: extracted.extraction,
     entities: resolved.entities,
     mentionResolutions: resolved.mentionResolutions,
     graph: resolved.graph,
     unresolvedRelations: resolved.unresolvedRelations,
+    ...(plainTextOverlay ? { plainTextOverlay } : {}),
     meta: {
       schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION,
       model: extracted.model,
       windowCount: extracted.windowCount,
       warnings: [...extracted.warnings, ...(resolved.meta.warnings ?? [])],
     },
+  });
+}
+
+async function overlayFromPlainText(
+  input: ExtractKGFromTranscriptInput,
+  mentions: readonly Mention[],
+  resolved: MentionResolutionResult,
+  options: RunExtractKGFromTranscriptOptions | undefined,
+): Promise<z.infer<typeof PlainTextOverlaySchema>> {
+  if (options?.signal?.aborted) {
+    const error = new Error("Transcript extraction was cancelled");
+    error.name = "AbortError";
+    throw error;
+  }
+  if (!options?.extractPlainText) {
+    throw new Error("overlayPlainText requires extractPlainText");
+  }
+  const text = input.segments.map((segment) => segment.text).join("\n");
+  const plain = await options.extractPlainText(text);
+  if (!plain) return unavailablePlainTextOverlay("Plain text extraction returned no graph");
+  return overlayPlainTextGraph({
+    plainTextGraph: plain,
+    entities: resolved.entities,
+    mentions,
+    mentionResolutions: resolved.mentionResolutions,
+    segments: input.segments,
+    speakers: input.speakers,
+    knownEntities: input.knownEntities,
+    affixConfig: options.affixConfig,
   });
 }

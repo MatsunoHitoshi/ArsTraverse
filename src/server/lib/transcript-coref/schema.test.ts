@@ -21,6 +21,7 @@ describe("ExtractKGFromTranscriptInputSchema", () => {
       resolveSpeakerSelfReference: true,
       emitUnresolved: true,
       honorificStrip: "both",
+      overlayPlainText: false,
     });
     expect(parsed.segments[0]?.isContext).toBe(false);
   });

@@ -6,7 +6,7 @@ import type { LanguageAffixConfig } from "./affix-config";
  * この PR では procedure を追加しない。schema を parse すると default が入る。
  *
  * `options` を省略したときは内側の default が効くよう、空オブジェクトではなく
- * 3 フィールドを埋めた値を default にする（zod 3 は default 値を再 parse しない）。
+ * フィールドを埋めた値を default にする（zod 3 は default 値を再 parse しない）。
  */
 export const SpeakerRoleSchema = z.enum(["interviewer", "interviewee", "other"]);
 
@@ -42,13 +42,37 @@ export const ExtractKGFromTranscriptOptionsSchema = z.object({
   resolveSpeakerSelfReference: z.boolean().default(true),
   emitUnresolved: z.boolean().default(true),
   honorificStrip: HonorificStripModeSchema.default("both"),
+  /** true のとき、既存のプレーンテキスト抽出の上に解決結果を重ねる。既定は false。 */
+  overlayPlainText: z.boolean().default(false),
 });
 
 const FILLED_OPTIONS = {
   resolveSpeakerSelfReference: true,
   emitUnresolved: true,
   honorificStrip: "both" as const,
+  overlayPlainText: false,
 };
+
+export const PlainTextGraphSchema = z.object({
+  nodes: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string(),
+      label: z.string().optional(),
+      type: z.string().optional(),
+      properties: z.record(z.string(), z.unknown()).optional(),
+    }),
+  ),
+  relationships: z.array(
+    z.object({
+      id: z.string().min(1),
+      type: z.string(),
+      sourceId: z.string(),
+      targetId: z.string(),
+      properties: z.record(z.string(), z.unknown()).optional(),
+    }),
+  ),
+});
 
 export const ExtractKGFromTranscriptInputSchema = z
   .object({
@@ -176,6 +200,8 @@ export const ResolveMentionsInputSchema = z.object({
   knownEntities: z.array(KnownEntitySchema).optional(),
   overrides: ResolveMentionsOverridesSchema.optional(),
   options: ExtractKGFromTranscriptOptionsSchema.optional(),
+  /** 保存済みのプレーンテキスト抽出。あるときだけ、LLM を呼ばずに重ね合わせをやり直す。 */
+  plainTextGraph: PlainTextGraphSchema.optional(),
 });
 
 export const MentionResolutionMethodSchema = z.enum([
@@ -303,6 +329,8 @@ export type ResolveMentionsOptions = {
   corefRelationTypes?: readonly string[];
 };
 
+export type PlainTextGraph = z.infer<typeof PlainTextGraphSchema>;
+
 export type ResolveMentionsInput = {
   extraction: TranscriptExtraction;
   speakers: readonly TranscriptSpeaker[];
@@ -310,4 +338,5 @@ export type ResolveMentionsInput = {
   knownEntities?: readonly KnownEntity[];
   overrides?: ResolveMentionsOverrides;
   options?: ResolveMentionsOptions;
+  plainTextGraph?: PlainTextGraph;
 };

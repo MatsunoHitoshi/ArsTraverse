@@ -130,7 +130,10 @@ export type {
 } from "./llm-window-schema";
 
 export { createOpenAIWindowCaller } from "./openai-window-caller";
+export { overlayPlainTextGraph, unavailablePlainTextOverlay } from "./overlay-plaintext";
+export type { PlainTextOverlay, PlainTextOverlayReason } from "./overlay-plaintext";
 export { runResolveTranscriptMentions } from "./resolve-transcript-mentions";
+export type { ResolveTranscriptMentionsResult } from "./resolve-transcript-mentions";
 export {
   ExtractKGFromTranscriptResultSchema,
   runExtractKGFromTranscript,

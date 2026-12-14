@@ -1,0 +1,355 @@
+import { describe, expect, it } from "vitest";
+import { overlayPlainTextGraph } from "./overlay-plaintext";
+import { runResolveTranscriptMentions } from "./resolve-transcript-mentions";
+import { runExtractKGFromTranscript } from "./run-transcript-kg";
+import {
+  ExtractKGFromTranscriptInputSchema,
+  type Mention,
+  type MentionResolution,
+  type PlainTextGraph,
+  type ResolvedEntity,
+  type TranscriptSegment,
+} from "./schema";
+import type { TranscriptWindowModelCaller } from "./llm-window-schema";
+
+function entity(partial: Pick<ResolvedEntity, "entityId" | "name"> & Partial<ResolvedEntity>): ResolvedEntity {
+  return {
+    label: "Person",
+    aliases: [],
+    speakerIds: [],
+    mentionIds: [],
+    reading: null,
+    ...partial,
+  };
+}
+
+function mention(partial: Pick<Mention, "mentionId" | "surface" | "kind" | "segmentId"> & Partial<Mention>): Mention {
+  return {
+    speakerId: "s1",
+    startOffset: 0,
+    endOffset: partial.surface.length,
+    ...partial,
+  };
+}
+
+function resolved(entityId: string): MentionResolution {
+  return { entityId, status: "resolved", confidence: 0.9, reason: "test" };
+}
+
+function segment(segmentId: string, speakerId: string, text: string, startMs: number, endMs: number): TranscriptSegment {
+  return { segmentId, speakerId, startMs, endMs, text, isContext: false };
+}
+
+function run(args: {
+  graph: PlainTextGraph;
+  entities?: ResolvedEntity[];
+  mentions?: Mention[];
+  resolutions?: Record<string, MentionResolution>;
+  segments?: TranscriptSegment[];
+}) {
+  return overlayPlainTextGraph({
+    plainTextGraph: args.graph,
+    entities: args.entities ?? [],
+    mentions: args.mentions ?? [],
+    mentionResolutions: args.resolutions ?? {},
+    segments: args.segments ?? [],
+  });
+}
+
+describe("overlayPlainTextGraph", () => {
+  const yamada = entity({
+    entityId: "entity:speaker:s-yamada",
+    name: "山田",
+    speakerIds: ["s-yamada"],
+    mentionIds: ["m-name"],
+  });
+  const host = entity({
+    entityId: "entity:speaker:s-host",
+    name: "田中",
+    speakerIds: ["s-host"],
+  });
+
+  it("remaps a unique name, keeps a place, and records the mention", () => {
+    const result = run({
+      entities: [yamada],
+      mentions: [mention({ mentionId: "m-name", segmentId: "seg", surface: "山田さん", kind: "name", normalizedForm: "山田" })],
+      resolutions: { "m-name": resolved(yamada.entityId) },
+      segments: [segment("seg", "s-yamada", "山田さんは研究室にいます", 0, 1000)],
+      graph: {
+        nodes: [
+          { id: "n-person", name: "山田さん", label: "Person" },
+          { id: "n-place", name: "研究室", label: "Place" },
+        ],
+        relationships: [
+          { id: "r1", type: "WORKS_AT", sourceId: "n-person", targetId: "n-place" },
+        ],
+      },
+    });
+    expect(result.mappings).toEqual([
+      expect.objectContaining({
+        plainNodeId: "n-person",
+        entityId: yamada.entityId,
+        reason: "name_match",
+        mentionIds: ["m-name"],
+        segmentIds: ["seg"],
+      }),
+    ]);
+    expect(result.unmatched.map((item) => item.plainNodeId)).toEqual(["n-place"]);
+    expect(result.graph.relationships).toEqual([
+      expect.objectContaining({ sourceId: yamada.entityId, targetId: "n-place", type: "WORKS_AT" }),
+    ]);
+    expect(result.graph.nodes.map((node) => node.id)).toEqual([yamada.entityId, "n-place"]);
+  });
+
+  it("matches a folded reading and does not guess a different kanji", () => {
+    const person = entity({
+      entityId: "entity:speaker:s1",
+      name: "青木",
+      reading: "おおつき",
+    });
+    const folded = run({
+      entities: [person],
+      graph: { nodes: [{ id: "n1", name: "おつきさん", label: "Person" }], relationships: [] },
+    });
+    expect(folded.mappings[0]).toMatchObject({
+      entityId: person.entityId,
+      reason: "reading_match",
+    });
+    const kanji = run({
+      entities: [person],
+      graph: { nodes: [{ id: "n1", name: "大月", label: "Person" }], relationships: [] },
+    });
+    expect(kanji.mappings).toEqual([]);
+    expect(kanji.unmatched.map((item) => item.name)).toEqual(["大月"]);
+  });
+
+  it("keeps an ambiguous name as pending with both candidates", () => {
+    const taro = entity({ entityId: "entity:speaker:taro", name: "山田太郎" });
+    const hanako = entity({ entityId: "entity:speaker:hanako", name: "山田花子" });
+    const result = run({
+      entities: [hanako, taro],
+      graph: {
+        nodes: [{ id: "n1", name: "山田", label: "Person" }],
+        relationships: [{ id: "r1", type: "AT", sourceId: "n1", targetId: "missing" }],
+      },
+    });
+    expect(result.mappings).toEqual([]);
+    expect(result.pending[0]).toMatchObject({
+      plainNodeId: "n1",
+      reason: "ambiguous_name",
+    });
+    expect(result.pending[0]?.candidates.map((candidate) => candidate.entityId)).toEqual([
+      "entity:speaker:hanako",
+      "entity:speaker:taro",
+    ]);
+    expect(result.graph.nodes.map((node) => node.id)).toEqual(["n1"]);
+    expect(result.graph.relationships[0]).toMatchObject({ sourceId: "n1", targetId: "missing" });
+  });
+
+  it("maps one speaker's pronoun by time and keeps two speakers pending", () => {
+    const segments = [
+      segment("seg1", "s-host", "私は田中です", 0, 1000),
+      segment("seg2", "s-yamada", "私は山田です", 1000, 2000),
+    ];
+    const mentions = [
+      mention({ mentionId: "m1", segmentId: "seg1", surface: "私", kind: "pronoun_1st", speakerId: "s-host" }),
+      mention({ mentionId: "m2", segmentId: "seg2", surface: "私", kind: "pronoun_1st", speakerId: "s-yamada" }),
+    ];
+    const resolutions = {
+      m1: resolved(host.entityId),
+      m2: resolved(yamada.entityId),
+    };
+    const graph: PlainTextGraph = {
+      nodes: [{ id: "n-watashi", name: "私", label: "Person" }],
+      relationships: [],
+    };
+    const pending = run({ entities: [host, yamada], mentions, resolutions, segments, graph });
+    expect(pending.mappings).toEqual([]);
+    expect(pending.pending[0]?.reason).toBe("ambiguous_pronoun");
+    expect(pending.pending[0]?.candidates.map((candidate) => candidate.segmentIds)).toEqual([
+      ["seg1"],
+      ["seg2"],
+    ]);
+    expect(pending.graph.nodes.map((node) => node.id)).toEqual(["n-watashi"]);
+
+    const hinted = run({
+      entities: [host, yamada],
+      mentions,
+      resolutions,
+      segments,
+      graph: {
+        nodes: [{ id: "n-watashi", name: "私", label: "Person", properties: { startMs: 1500 } }],
+        relationships: [],
+      },
+    });
+    expect(hinted.mappings[0]).toMatchObject({
+      entityId: yamada.entityId,
+      reason: "speaker",
+      mentionIds: ["m2"],
+      segmentIds: ["seg2"],
+    });
+  });
+
+  it("maps a listener and a known entity from resolved mentions", () => {
+    const known = entity({ entityId: "entity:known:Person:かれ", name: "佐藤", label: "Person" });
+    const result = run({
+      entities: [host, known],
+      mentions: [
+        mention({ mentionId: "m-you", segmentId: "seg", surface: "あなた", kind: "pronoun_2nd" }),
+        mention({ mentionId: "m-he", segmentId: "seg", surface: "彼", kind: "pronoun_3rd" }),
+      ],
+      resolutions: {
+        "m-you": resolved(host.entityId),
+        "m-he": resolved(known.entityId),
+      },
+      segments: [segment("seg", "s-yamada", "あなたと彼", 0, 1000)],
+      graph: {
+        nodes: [
+          { id: "n-you", name: "あなた", label: "Person" },
+          { id: "n-he", name: "彼", label: "Person" },
+        ],
+        relationships: [{ id: "r1", type: "KNOWS", sourceId: "n-you", targetId: "n-he" }],
+      },
+    });
+    expect(result.mappings).toEqual([
+      expect.objectContaining({ plainNodeId: "n-you", entityId: host.entityId, reason: "listener", mentionIds: ["m-you"] }),
+      expect.objectContaining({ plainNodeId: "n-he", entityId: known.entityId, reason: "known_entity", mentionIds: ["m-he"] }),
+    ]);
+    expect(result.graph.relationships[0]).toMatchObject({
+      sourceId: host.entityId,
+      targetId: known.entityId,
+    });
+  });
+
+  it("does not promote an unresolved plural pronoun", () => {
+    const result = run({
+      entities: [yamada],
+      mentions: [mention({ mentionId: "m1", segmentId: "seg", surface: "私たち", kind: "pronoun_1st", plural: true })],
+      resolutions: {
+        m1: {
+          entityId: null,
+          status: "unresolved",
+          confidence: 0,
+          reason: "plural_first_person",
+          candidates: [{ entityId: yamada.entityId, name: "山田", label: "Person" }],
+        },
+      },
+      segments: [segment("seg", "s-yamada", "私たちは", 0, 1000)],
+      graph: { nodes: [{ id: "n1", name: "私たち", label: "Person" }], relationships: [] },
+    });
+    expect(result.mappings).toEqual([]);
+    expect(result.pending[0]).toMatchObject({
+      reason: "unresolved_pronoun",
+      candidates: [expect.objectContaining({ entityId: yamada.entityId, mentionIds: ["m1"] })],
+    });
+    expect(result.graph.nodes.map((node) => node.id)).toEqual(["n1"]);
+  });
+
+  it("merges duplicate nodes, dedupes relations, and drops a self relation", () => {
+    const result = run({
+      entities: [yamada],
+      graph: {
+        nodes: [
+          { id: "n1", name: "山田", label: "Person" },
+          { id: "n2", name: "山田さん", label: "Person" },
+          { id: "n-place", name: "研究室", label: "Place" },
+        ],
+        relationships: [
+          { id: "r-self", type: "SAME_AS", sourceId: "n1", targetId: "n2" },
+          { id: "r-a", type: "AT", sourceId: "n1", targetId: "n-place" },
+          { id: "r-b", type: "AT", sourceId: "n2", targetId: "n-place" },
+        ],
+      },
+    });
+    expect(result.graph.nodes.map((node) => node.id)).toEqual([yamada.entityId, "n-place"]);
+    expect(result.graph.relationships.map((relation) => relation.id)).toEqual(["r-a"]);
+    expect(result.warnings[0]).toMatchObject({
+      code: "same_entity_relation",
+      count: 1,
+      relationIds: ["r-self"],
+    });
+    expect(result.dedupedRelationIds).toEqual(["r-b"]);
+    expect(result.mappings.map((mapping) => mapping.plainNodeId)).toEqual(["n1", "n2"]);
+  });
+});
+
+describe("overlay reapplication", () => {
+  it("reapplies a stored plain text graph without calling a model", () => {
+    const result = runResolveTranscriptMentions({
+      extraction: {
+        rawMentions: [
+          {
+            mentionId: "m1",
+            segmentId: "seg",
+            speakerId: "s-yamada",
+            surface: "私",
+            startOffset: 0,
+            endOffset: 1,
+            kind: "pronoun_1st",
+          },
+        ],
+        rawRelations: [],
+        evidences: [],
+      },
+      speakers: [{ speakerId: "s-yamada", displayName: "山田" }],
+      segments: [segment("seg", "s-yamada", "私は研究室にいます", 0, 1000)],
+      plainTextGraph: {
+        nodes: [
+          { id: "n-pronoun", name: "私", label: "Person" },
+          { id: "n-place", name: "研究室", type: "Place" },
+        ],
+        relationships: [{ id: "r1", type: "AT", sourceId: "n-pronoun", targetId: "n-place" }],
+      },
+    });
+    expect(result.plainTextOverlay?.mappings[0]).toMatchObject({
+      plainNodeId: "n-pronoun",
+      entityId: "entity:speaker:s-yamada",
+      reason: "speaker",
+      mentionIds: ["m1"],
+      segmentIds: ["seg"],
+    });
+    expect(result.plainTextOverlay?.graph.relationships[0]).toMatchObject({
+      sourceId: "entity:speaker:s-yamada",
+      targetId: "n-place",
+    });
+    expect(result.graph.nodes.length).toBeGreaterThan(0);
+  });
+
+  it("leaves the default extract response unchanged unless overlay is requested", async () => {
+    let plainCalls = 0;
+    const callModel: TranscriptWindowModelCaller = async () => ({
+      rawMentions: [],
+      rawRelations: [],
+      evidences: [],
+    });
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "山田" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田" }],
+    });
+    const plain = async (): Promise<PlainTextGraph | null> => {
+      plainCalls += 1;
+      return { nodes: [], relationships: [] };
+    };
+    const off = await runExtractKGFromTranscript(input, { callModel, extractPlainText: plain });
+    expect(plainCalls).toBe(0);
+    expect(off.plainTextOverlay).toBeUndefined();
+
+    const onInput = ExtractKGFromTranscriptInputSchema.parse({
+      ...input,
+      options: { overlayPlainText: true },
+    });
+    const on = await runExtractKGFromTranscript(onInput, {
+      callModel,
+      extractPlainText: async () => ({
+        nodes: [{ id: "n1", name: "山田", label: "Person" }],
+        relationships: [],
+      }),
+    });
+    expect(on.plainTextOverlay?.mappings[0]).toMatchObject({
+      plainNodeId: "n1",
+      entityId: "entity:speaker:s",
+      reason: "name_match",
+    });
+    expect(on.graph).toEqual(off.graph);
+  });
+});

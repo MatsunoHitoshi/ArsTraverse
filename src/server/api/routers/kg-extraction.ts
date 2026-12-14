@@ -498,7 +498,10 @@ Output:`;
     .input(ExtractKGFromTranscriptInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
-        return await runExtractKGFromTranscript(input, { signal: ctx.signal });
+        return await runExtractKGFromTranscript(input, {
+          signal: ctx.signal,
+          extractPlainText: (text) => runExtractKGFromPlainText(text),
+        });
       } catch (error) {
         throwTranscriptProcedureError(error);
       }
