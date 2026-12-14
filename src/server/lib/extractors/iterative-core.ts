@@ -33,6 +33,42 @@ const PHASE2_MODEL = process.env.KG_PHASE2_MODEL ?? "gpt-5.4-nano";
 const PHASE1_REASONING_EFFORT = process.env.KG_PHASE1_REASONING_EFFORT ?? "low";
 const PHASE2_REASONING_EFFORT = process.env.KG_PHASE2_REASONING_EFFORT ?? "low";
 const FALLBACK_RELATIONSHIP_TYPE = "RELATED_TO";
+/** 重ね合わせが有効なときだけ関係プロパティに載せる。通常の文書抽出では渡さない。 */
+export const UTTERANCE_RELATION_PROPERTIES = ["segmentId", "quote"] as const;
+
+const UTTERANCE_EVIDENCE_PROMPT = `## Utterance position
+Some lines start with a marker of the form [seg:<id>]. The marker is not part of the text.
+For every relationship, set properties segmentId and quote.
+segmentId is the id inside the marker of the line that states the relationship.
+quote is a verbatim substring of that line and must not include the marker.
+Never put a marker in a node id or a node name.
+If you cannot tell which line states the relationship, omit segmentId and quote.`;
+
+/**
+ * 通常の文書抽出と同じプロンプト。utteranceEvidence が true のときだけ位置の指示を足す。
+ */
+export function resolveExtractorPrompt(options: {
+  mappingPrompt?: string;
+  additionalPrompt?: string;
+  contextualInfo?: string;
+  utteranceEvidence?: boolean;
+}): string {
+  const extra = options.utteranceEvidence ? UTTERANCE_EVIDENCE_PROMPT : undefined;
+  const additionalPrompt = [options.additionalPrompt, extra].filter((part) => part && part.length > 0).join("\n");
+  return buildSystemPrompt({
+    mappingPrompt: options.mappingPrompt,
+    additionalPrompt: additionalPrompt.length > 0 ? additionalPrompt : undefined,
+    contextualInfo: options.contextualInfo,
+  });
+}
+
+/** 未指定なら関係プロパティをスキーマに足さない。従来の LLMGraphTransformer と同じ。 */
+export function resolveTransformerFields(utteranceEvidence?: boolean): {
+  relationshipProperties?: string[];
+} {
+  if (!utteranceEvidence) return {};
+  return { relationshipProperties: [...UTTERANCE_RELATION_PROPERTIES] };
+}
 const EMPTY_GRAPH: NodesAndRelationships = { nodes: [], relationships: [] };
 
 /** reasoning 系(GPT-5 / o シリーズ)は temperature 固定(=1)かつ reasoning_effort を受け付ける。 */
@@ -159,9 +195,10 @@ export class IterativeGraphExtractorCore {
     console.log("--- Starting Phase 1: Initial Discovery ---");
 
     const mappingPrompt = buildMappingPrompt(customMappingRules);
-    const systemPrompt = buildSystemPrompt({
+    const systemPrompt = resolveExtractorPrompt({
       mappingPrompt,
       additionalPrompt,
+      utteranceEvidence: options.utteranceEvidence,
     });
 
     const customPrompt = ChatPromptTemplate.fromMessages([
@@ -178,6 +215,7 @@ export class IterativeGraphExtractorCore {
       allowedRelationships: schema?.allowedRelationships,
       prompt: customPrompt,
       fallbackRelationshipType: FALLBACK_RELATIONSHIP_TYPE,
+      ...resolveTransformerFields(options.utteranceEvidence),
     });
 
     const graphDocuments: GraphDocument[] = [];
@@ -235,10 +273,11 @@ Maximize correct relationship coverage.`
       : `Re-read the text and extract ALL relationships among the entities mentioned.
 Maximize correct relationship coverage; duplicates are de-duplicated later.`;
 
-    const systemPrompt = buildSystemPrompt({
+    const systemPrompt = resolveExtractorPrompt({
       mappingPrompt,
       additionalPrompt,
       contextualInfo: fullContext,
+      utteranceEvidence: options.utteranceEvidence,
     });
 
     const customPrompt = ChatPromptTemplate.fromMessages([
@@ -255,6 +294,7 @@ Maximize correct relationship coverage; duplicates are de-duplicated later.`;
       allowedRelationships: schema?.allowedRelationships,
       prompt: customPrompt,
       fallbackRelationshipType: FALLBACK_RELATIONSHIP_TYPE,
+      ...resolveTransformerFields(options.utteranceEvidence),
     });
 
     try {

@@ -18,6 +18,7 @@ import {
   isHiraganaKey,
 } from "./normalize-name";
 import { sanitizeReading } from "./sanitize-mention";
+import { applyUtteranceEvidence } from "./utterance-evidence";
 import { knownEntityId, speakerEntityId } from "./resolve-mentions";
 import type {
   KnownEntity,
@@ -79,7 +80,7 @@ export const PlainTextOverlayUnmatchedSchema = z.object({
 });
 
 export const PlainTextOverlayWarningSchema = z.object({
-  code: z.literal("same_entity_relation"),
+  code: z.enum(["same_entity_relation", "invalid_relation_evidence"]),
   windowId: z.string(),
   detail: z.string(),
   count: z.number().int().nonnegative(),
@@ -126,6 +127,8 @@ type MapDecision = {
 type SplitDecision = {
   kind: "split";
   parts: MapDecision[];
+  /** 発話が決まらない関係。空でなければ元のノードを pending のまま残す。 */
+  unassignedRelationIds: string[];
 };
 
 type Decision = MapDecision | SplitDecision | { kind: "pending"; pending: Pending } | { kind: "unmatched" };
@@ -146,12 +149,17 @@ export function overlayPlainTextGraph(args: {
   knownEntities?: readonly KnownEntity[];
   /** 名前から推定した読み。キーはノードの name。再計算では sourceGraph の properties.reading を使う。 */
   estimatedReadings?: Readonly<Record<string, string | null>>;
+  /** 抽出へ渡した行頭の印を、ノード名から外す。再計算では sourceGraph が既に外れている。 */
+  stripSegmentMarkers?: boolean;
   affixConfig?: readonly LanguageAffixConfig[];
 }): PlainTextOverlay {
   const compiled = compileAffixConfig(args.affixConfig);
   const entities = matchTargets(args.entities, args.speakers ?? [], args.knownEntities ?? [], compiled);
+  const evidence = applyUtteranceEvidence(args.plainTextGraph, args.segments, {
+    stripSegmentMarkers: args.stripSegmentMarkers,
+  });
   const plainTextGraph = withNodeReadings(
-    args.plainTextGraph,
+    evidence.graph,
     args.mentions,
     args.estimatedReadings ?? {},
     compiled,
@@ -195,7 +203,7 @@ export function overlayPlainTextGraph(args: {
     mappings,
     pending,
     unmatched,
-    warnings: linked.warnings,
+    warnings: [...linked.warnings, ...(evidence.warning ? [evidence.warning] : [])],
     dedupedRelationIds: linked.dedupedRelationIds,
     sourceGraph: copyPlainTextGraph(plainTextGraph),
   };
@@ -392,18 +400,24 @@ function applyPronounSplits(
     }
     if (!isListedReferringExpression(node.name, ctx.compiled)) continue;
     const split = splitPronounNode(node, graph.relationships, ctx);
-    if (!split) continue;
-    const index = pending.findIndex((item) => item.plainNodeId === node.id);
-    if (index >= 0) pending.splice(index, 1);
-    if (split.length === 1) {
-      const only = split[0];
-      if (!only) continue;
-      decisions.set(node.id, only);
-      mappings.push(mappingFrom(node.id, only));
-      continue;
+    if (!split || split.parts.length === 0) continue;
+    if (split.unassignedRelationIds.length === 0) {
+      const index = pending.findIndex((item) => item.plainNodeId === node.id);
+      if (index >= 0) pending.splice(index, 1);
+      if (split.parts.length === 1) {
+        const only = split.parts[0];
+        if (!only) continue;
+        decisions.set(node.id, only);
+        mappings.push(mappingFrom(node.id, only));
+        continue;
+      }
     }
-    decisions.set(node.id, { kind: "split", parts: split });
-    for (const part of split) mappings.push(mappingFrom(node.id, part));
+    decisions.set(node.id, {
+      kind: "split",
+      parts: split.parts,
+      unassignedRelationIds: split.unassignedRelationIds,
+    });
+    for (const part of split.parts) mappings.push(mappingFrom(node.id, part));
   }
 }
 
@@ -417,28 +431,36 @@ function splitPronounNode(
     segments: readonly TranscriptSegment[];
     compiled: CompiledAffixConfig;
   },
-): MapDecision[] | null {
+): { parts: MapDecision[]; unassignedRelationIds: string[] } | null {
   const touching = relationships.filter(
     (relation) => relation.sourceId === node.id || relation.targetId === node.id,
   );
   if (touching.length === 0) return null;
   const token = normalizePronounToken(node.name);
   const grouped = new Map<string, { relationIds: string[]; mentions: Mention[] }>();
+  const unassignedRelationIds: string[] = [];
   for (const relation of touching) {
     const segmentId = segmentIdForRelation(relation, ctx.segments);
-    if (!segmentId) return null;
-    const mentions = ctx.mentions.filter(
-      (mention) =>
-        mention.segmentId === segmentId && normalizePronounToken(mention.surface) === token,
-    );
+    const mentions = segmentId
+      ? ctx.mentions.filter(
+          (mention) =>
+            mention.segmentId === segmentId && normalizePronounToken(mention.surface) === token,
+        )
+      : [];
     const entityIds = unique(
       mentions
         .map((mention) => resolvedEntityId(ctx.resolutions[mention.mentionId]))
         .filter((entityId): entityId is string => entityId !== null),
     );
-    if (entityIds.length !== 1) return null;
+    if (!segmentId || entityIds.length !== 1) {
+      unassignedRelationIds.push(relation.id);
+      continue;
+    }
     const entityId = entityIds[0];
-    if (!entityId) return null;
+    if (!entityId || !ctx.entities.some((item) => item.entityId === entityId)) {
+      unassignedRelationIds.push(relation.id);
+      continue;
+    }
     const group = grouped.get(entityId) ?? { relationIds: [], mentions: [] };
     group.relationIds.push(relation.id);
     for (const mention of mentions) {
@@ -450,7 +472,10 @@ function splitPronounNode(
   for (const [entityId, group] of grouped) {
     const entity = ctx.entities.find((item) => item.entityId === entityId);
     const sample = group.mentions[0];
-    if (!entity || !sample) return null;
+    if (!entity || !sample) {
+      unassignedRelationIds.push(...group.relationIds);
+      continue;
+    }
     parts.push({
       kind: "map",
       entity,
@@ -461,7 +486,7 @@ function splitPronounNode(
       relationIds: group.relationIds,
     });
   }
-  return parts.length > 0 ? parts : null;
+  return parts.length > 0 ? { parts, unassignedRelationIds } : null;
 }
 
 function segmentIdForRelation(
@@ -855,7 +880,7 @@ function buildNodes(
         emitted.add(part.entity.entityId);
         result.push(mappedNode(part.entity, mappings));
       }
-      continue;
+      if (decision.unassignedRelationIds.length === 0) continue;
     }
     if (decision?.kind === "map") {
       if (emitted.has(decision.entity.entityId)) continue;

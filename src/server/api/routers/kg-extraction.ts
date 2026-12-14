@@ -501,7 +501,7 @@ Output:`;
       try {
         return await runExtractKGFromTranscript(input, {
           signal: ctx.signal,
-          extractPlainText: (text) => runExtractKGFromPlainText(text),
+          extractPlainText: (text, options) => runExtractKGFromPlainText(text, undefined, options),
           estimateReadings: (names) => estimatePersonNameReadings(names, { signal: ctx.signal }),
         });
       } catch (error) {
@@ -567,6 +567,7 @@ function throwTranscriptProcedureError(error: unknown): never {
 export async function runExtractKGFromPlainText(
   plainText: string,
   customMappingRules?: CustomMappingRules,
+  options?: { utteranceEvidence?: boolean },
 ): Promise<{
   nodes: Array<{
     id: string;
@@ -599,6 +600,7 @@ export async function runExtractKGFromPlainText(
       isPlaneTextMode: true,
       schema,
       customMappingRules,
+      utteranceEvidence: options?.utteranceEvidence,
     });
     if (!nodesAndRelationships) return null;
     const normalized = {

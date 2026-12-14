@@ -353,8 +353,20 @@ describe("overlayPlainTextGraph", () => {
       graph: {
         nodes: [{ id: "n-self", name: "自分", label: "Person" }, place],
         relationships: [
-          { id: "r1", type: "AT", sourceId: "n-self", targetId: "n-place", properties: { segmentId: "seg1" } },
-          { id: "r2", type: "AT", sourceId: "n-self", targetId: "n-place", properties: { segmentId: "seg2" } },
+          {
+            id: "r1",
+            type: "AT",
+            sourceId: "n-self",
+            targetId: "n-place",
+            properties: { segmentId: "seg1", quote: "自分は研究室にいます" },
+          },
+          {
+            id: "r2",
+            type: "AT",
+            sourceId: "n-self",
+            targetId: "n-place",
+            properties: { segmentId: "seg2", quote: "自分は外にいます" },
+          },
         ],
       },
     });
@@ -368,7 +380,15 @@ describe("overlayPlainTextGraph", () => {
       expect.objectContaining({ id: "r2", sourceId: second.entityId }),
     ]);
     expect(split.sourceGraph.nodes.map((node) => node.id)).toEqual(["n-self", "n-place"]);
-    expect(split.sourceGraph.relationships).toHaveLength(2);
+    expect(split.sourceGraph.relationships[0]?.properties).toMatchObject({
+      segmentId: "seg1",
+      quote: "自分は研究室にいます",
+      startMs: 0,
+    });
+    expect(split.sourceGraph.relationships[1]?.properties).toMatchObject({
+      segmentId: "seg2",
+      startMs: 1000,
+    });
 
     const blocked = run({
       entities: [first, second],
@@ -378,14 +398,27 @@ describe("overlayPlainTextGraph", () => {
       graph: {
         nodes: [{ id: "n-self", name: "自分", label: "Person" }, place],
         relationships: [
-          { id: "r1", type: "AT", sourceId: "n-self", targetId: "n-place", properties: { segmentId: "seg1" } },
+          {
+            id: "r1",
+            type: "AT",
+            sourceId: "n-self",
+            targetId: "n-place",
+            properties: { segmentId: "seg1", quote: "自分は研究室にいます" },
+          },
           { id: "r2", type: "NEAR", sourceId: "n-self", targetId: "n-place" },
         ],
       },
     });
-    expect(blocked.mappings).toEqual([]);
     expect(blocked.pending[0]?.reason).toBe("ambiguous_pronoun");
-    expect(blocked.graph.relationships.map((relation) => relation.sourceId)).toEqual(["n-self", "n-self"]);
+    expect(blocked.mappings).toEqual([
+      expect.objectContaining({ plainNodeId: "n-self", entityId: first.entityId, relationIds: ["r1"] }),
+    ]);
+    expect(blocked.graph.nodes.map((node) => node.id)).toContain("n-self");
+    expect(blocked.graph.relationships.map((relation) => relation.sourceId)).toEqual([
+      first.entityId,
+      "n-self",
+    ]);
+    expect(blocked.warnings.some((warning) => warning.code === "invalid_relation_evidence")).toBe(true);
   });
 });
 

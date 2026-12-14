@@ -7,6 +7,7 @@ import {
 import type { TranscriptWindowModelCaller } from "./llm-window-schema";
 import { createOpenAIWindowCaller } from "./openai-window-caller";
 import { overlayPlainTextGraph, PlainTextOverlaySchema, unavailablePlainTextOverlay } from "./overlay-plaintext";
+import { transcriptWithSegmentMarkers } from "./utterance-evidence";
 import { resolveMentions } from "./resolve-mentions";
 import {
   CorefGraphNodeSchema,
@@ -26,7 +27,10 @@ import { defaultTranscriptCorefModel } from "./transcript-model";
 export type RunExtractKGFromTranscriptOptions = ExtractTranscriptMentionsOptions & {
   callModel?: TranscriptWindowModelCaller;
   /** `overlayPlainText` が true のときだけ呼ぶ。既存のプレーンテキスト抽出をそのまま渡す。 */
-  extractPlainText?: (text: string) => Promise<PlainTextGraph | null>;
+  extractPlainText?: (
+    text: string,
+    options?: { utteranceEvidence?: boolean },
+  ) => Promise<PlainTextGraph | null>;
   /** 人物ノードの読みをまとめて推定する。再計算では呼ばない。 */
   estimateReadings?: (names: readonly string[]) => Promise<Readonly<Record<string, string | null>>>;
 };
@@ -118,8 +122,8 @@ async function overlayFromPlainText(
   if (!options?.extractPlainText) {
     throw new Error("overlayPlainText requires extractPlainText");
   }
-  const text = input.segments.map((segment) => segment.text).join("\n");
-  const plain = await options.extractPlainText(text);
+  const text = transcriptWithSegmentMarkers(input.segments);
+  const plain = await options.extractPlainText(text, { utteranceEvidence: true });
   if (!plain) return unavailablePlainTextOverlay("Plain text extraction returned no graph");
   const estimatedReadings = await estimatedReadingMap(plain, options);
   return overlayPlainTextGraph({
@@ -131,6 +135,7 @@ async function overlayFromPlainText(
     speakers: input.speakers,
     knownEntities: input.knownEntities,
     estimatedReadings,
+    stripSegmentMarkers: true,
     affixConfig: options.affixConfig,
   });
 }
