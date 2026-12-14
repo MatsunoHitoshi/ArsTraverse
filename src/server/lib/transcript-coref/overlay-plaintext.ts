@@ -25,7 +25,7 @@ import type {
   TranscriptSegment,
   TranscriptSpeaker,
 } from "./schema";
-import { CorefGraphNodeSchema, CorefGraphRelationshipSchema } from "./schema";
+import { CorefGraphNodeSchema, CorefGraphRelationshipSchema, PlainTextGraphSchema } from "./schema";
 
 export const PLAIN_TEXT_OVERLAY_REASONS = [
   "name_match",
@@ -92,6 +92,8 @@ export const PlainTextOverlaySchema = z.object({
   unmatched: z.array(PlainTextOverlayUnmatchedSchema),
   warnings: z.array(PlainTextOverlayWarningSchema),
   dedupedRelationIds: z.array(z.string()),
+  /** 付け替え前のプレーンテキストグラフ。`plainTextGraph` として再計算に渡せる。 */
+  sourceGraph: PlainTextGraphSchema,
 });
 
 export type PlainTextOverlayReason = (typeof PLAIN_TEXT_OVERLAY_REASONS)[number];
@@ -173,6 +175,7 @@ export function overlayPlainTextGraph(args: {
     unmatched,
     warnings: linked.warnings,
     dedupedRelationIds: linked.dedupedRelationIds,
+    sourceGraph: copyPlainTextGraph(args.plainTextGraph),
   };
 }
 
@@ -186,6 +189,26 @@ export function unavailablePlainTextOverlay(detail: string): PlainTextOverlay {
     unmatched: [],
     warnings: [],
     dedupedRelationIds: [],
+    sourceGraph: { nodes: [], relationships: [] },
+  };
+}
+
+function copyPlainTextGraph(graph: PlainTextGraph): PlainTextGraph {
+  return {
+    nodes: graph.nodes.map((node) => ({
+      id: node.id,
+      name: node.name,
+      ...(node.label !== undefined ? { label: node.label } : {}),
+      ...(node.type !== undefined ? { type: node.type } : {}),
+      ...(node.properties !== undefined ? { properties: { ...node.properties } } : {}),
+    })),
+    relationships: graph.relationships.map((relation) => ({
+      id: relation.id,
+      type: relation.type,
+      sourceId: relation.sourceId,
+      targetId: relation.targetId,
+      ...(relation.properties !== undefined ? { properties: { ...relation.properties } } : {}),
+    })),
   };
 }
 

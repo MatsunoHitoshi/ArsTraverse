@@ -352,4 +352,50 @@ describe("overlay reapplication", () => {
     });
     expect(on.graph).toEqual(off.graph);
   });
+
+  it("round-trips sourceGraph, including relations the overlay dropped", async () => {
+    const source: PlainTextGraph = {
+      nodes: [
+        { id: "n1", name: "山田", label: "Person", properties: { note: "keep" } },
+        { id: "n2", name: "山田さん", label: "Person" },
+        { id: "n-place", name: "研究室", label: "Place" },
+      ],
+      relationships: [
+        { id: "r-self", type: "SAME_AS", sourceId: "n1", targetId: "n2", properties: { evidence: "e1" } },
+        { id: "r-a", type: "AT", sourceId: "n1", targetId: "n-place" },
+        { id: "r-b", type: "AT", sourceId: "n2", targetId: "n-place" },
+      ],
+    };
+    const callModel: TranscriptWindowModelCaller = async () => ({
+      rawMentions: [],
+      rawRelations: [],
+      evidences: [],
+    });
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "山田" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田は研究室にいます" }],
+      options: { overlayPlainText: true },
+    });
+    const extracted = await runExtractKGFromTranscript(input, {
+      callModel,
+      extractPlainText: async () => source,
+    });
+    expect(extracted.plainTextOverlay?.graph.relationships.map((relation) => relation.id)).toEqual(["r-a"]);
+    expect(extracted.plainTextOverlay?.sourceGraph).toEqual(source);
+    expect(extracted.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-self")).toEqual({
+      id: "r-self",
+      type: "SAME_AS",
+      sourceId: "n1",
+      targetId: "n2",
+      properties: { evidence: "e1" },
+    });
+
+    const again = runResolveTranscriptMentions({
+      extraction: extracted.extraction,
+      speakers: input.speakers,
+      segments: input.segments,
+      plainTextGraph: extracted.plainTextOverlay?.sourceGraph,
+    });
+    expect(again.plainTextOverlay).toEqual(extracted.plainTextOverlay);
+  });
 });
