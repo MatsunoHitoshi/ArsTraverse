@@ -82,6 +82,53 @@ function mapNormalized(text: string): {
   return { normalized, startMap, endMap };
 }
 
+const LOOSE_SKIP = /[\s\p{P}]/u;
+
+/**
+ * 完全一致と NFKC のあと、空白と句読点を除いて探す。
+ * コアの引用位置は変えない。発話位置の検査だけで使う。
+ */
+export function findQuoteOffsetLoose(text: string, quote: string): QuoteOffset | null {
+  const direct = findQuoteOffset(text, quote);
+  if (direct) return direct;
+  const textMap = mapSkipped(text);
+  const quoteMap = mapSkipped(quote);
+  if (quoteMap.normalized.length < 2) return null;
+  const found = textMap.normalized.indexOf(quoteMap.normalized);
+  if (found < 0) return null;
+  const endIndex = found + quoteMap.normalized.length - 1;
+  const startOffset = textMap.startMap[found];
+  const endOffset = textMap.endMap[endIndex];
+  if (startOffset === undefined || endOffset === undefined) return null;
+  return { startOffset, endOffset };
+}
+
+function mapSkipped(text: string): {
+  normalized: string;
+  startMap: number[];
+  endMap: number[];
+} {
+  let normalized = "";
+  const startMap: number[] = [];
+  const endMap: number[] = [];
+  let index = 0;
+  while (index < text.length) {
+    const codePoint = text.codePointAt(index);
+    if (codePoint === undefined) break;
+    const original = String.fromCodePoint(codePoint);
+    const end = index + original.length;
+    const next = original.normalize("NFKC");
+    if (next.length > 0 && ![...next].every((char) => LOOSE_SKIP.test(char))) {
+      const kept = [...next].filter((char) => !LOOSE_SKIP.test(char)).join("");
+      startMap.push(...Array.from({ length: kept.length }, () => index));
+      endMap.push(...Array.from({ length: kept.length }, () => end));
+      normalized += kept;
+    }
+    index = end;
+  }
+  return { normalized, startMap, endMap };
+}
+
 function pickSpan(spans: readonly QuoteOffset[], hintOffset?: number | null): QuoteOffset | null {
   const first = spans[0];
   if (!first) return null;

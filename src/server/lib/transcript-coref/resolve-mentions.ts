@@ -15,8 +15,10 @@ import {
   isPluralPronoun,
   normalizeName,
   readingEditDistance,
+  toNameTokens,
   toReadingKey,
 } from "./normalize-name";
+import { sanitizeReading } from "./sanitize-mention";
 import type {
   EntityCandidate,
   HonorificStripMode,
@@ -84,6 +86,8 @@ type EntityBuilder = {
   displayCandidates: { name: string; rank: number }[];
   nameLocked: boolean;
   reading: string | null;
+  /** 名前メンションのうち、この実体の名前か別名に一致したものの読み。 */
+  nameReadings: string[];
 };
 
 type NameWork = {
@@ -155,6 +159,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       displayCandidates: [],
       nameLocked: true,
       reading: speaker.readings[0] ?? null,
+      nameReadings: [],
     };
     entities.set(entityId, builder);
     return builder;
@@ -177,6 +182,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       displayCandidates: [],
       nameLocked: true,
       reading: anchor.reading,
+      nameReadings: [],
     };
     entities.set(anchor.entityId, builder);
     return builder;
@@ -195,6 +201,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       displayCandidates: [],
       nameLocked: false,
       reading: null,
+      nameReadings: [],
     };
     entities.set(entityId, builder);
     return builder;
@@ -203,7 +210,8 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
   const remember = (builder: EntityBuilder, mention: Mention, display: string, rank: number) => {
     builder.mentionIds.push(mention.mentionId);
     if (display.length > 0) builder.displayCandidates.push({ name: display, rank });
-    if (!builder.reading && mention.reading) builder.reading = mention.reading;
+    const reading = readingForEntityName(builder, mention, compiled);
+    if (reading) builder.nameReadings.push(reading);
   };
 
   const utteranceSpeakerId = (mention: Mention): string =>
@@ -1085,8 +1093,44 @@ function finalizeEntity(builder: EntityBuilder, rankOf: ReadonlyMap<string, numb
     aliases: [...aliases].sort(compareText),
     speakerIds: orderSpeakerIds(builder.speakerIds),
     mentionIds,
-    reading: builder.reading,
+    reading: builder.reading ?? consensusReading(builder.nameReadings),
   };
+}
+
+function readingForEntityName(
+  builder: EntityBuilder,
+  mention: Mention,
+  compiled: CompiledAffixConfig,
+): string | null {
+  if (mention.kind !== "name") return null;
+  const reading = sanitizeReading(mention.reading);
+  if (!reading) return null;
+  const mentionKeys = nameKeysOf([mention.surface, mention.normalizedForm ?? ""], compiled);
+  if (mentionKeys.length === 0) return null;
+  const labels = [builder.name, ...builder.aliases];
+  if (!builder.nameLocked && labels.every((label) => label.trim().length === 0)) return reading;
+  const entityKeys = new Set(nameKeysOf(labels, compiled));
+  const entityTokens = new Set(
+    labels.flatMap((label) => toNameTokens(normalizeName(label, compiled).display)),
+  );
+  const matches = mentionKeys.some((key) => entityKeys.has(key) || entityTokens.has(key));
+  return matches ? reading : null;
+}
+
+function nameKeysOf(values: readonly string[], compiled: CompiledAffixConfig): string[] {
+  return values
+    .map((value) => normalizeName(value, compiled).key)
+    .filter((key) => key.length >= 2);
+}
+
+function consensusReading(readings: readonly string[]): string | null {
+  const folded = new Map<string, string>();
+  for (const reading of readings) {
+    const key = toReadingKey(reading);
+    if (key.length >= 2 && isHiraganaKey(key)) folded.set(key, reading);
+  }
+  if (folded.size !== 1) return null;
+  return [...folded.values()][0] ?? null;
 }
 
 function orderSpeakerIds(ids: readonly string[]): string[] {

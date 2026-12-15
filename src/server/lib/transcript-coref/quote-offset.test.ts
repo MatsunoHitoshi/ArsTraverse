@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findQuoteOffset } from "./quote-offset";
+import { findQuoteOffset, findQuoteOffsetLoose } from "./quote-offset";
 
 describe("findQuoteOffset", () => {
   const text = "山田さんが来た。山田さんは帰った。";
@@ -42,5 +42,14 @@ describe("findQuoteOffset", () => {
     const hint = fullwidth.indexOf("Ａ", 1);
     expect(findQuoteOffset(fullwidth, "ABC", null)?.startOffset).toBe(0);
     expect(findQuoteOffset(fullwidth, "ABC", hint)?.startOffset).toBe(hint);
+  });
+
+  it("leaves exact matching unchanged and strips spaces and punctuation only in the loose finder", () => {
+    const text = "僕は、大槻です。";
+    expect(findQuoteOffset(text, "僕は大槻です")).toBeNull();
+    const loose = findQuoteOffsetLoose(text, "僕は大槻です");
+    expect(loose).not.toBeNull();
+    expect(text.slice(loose?.startOffset, loose?.endOffset)).toBe("僕は、大槻です");
+    expect(findQuoteOffsetLoose(text, "存在しない")).toBeNull();
   });
 });

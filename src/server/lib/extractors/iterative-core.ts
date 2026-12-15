@@ -219,12 +219,24 @@ export class IterativeGraphExtractorCore {
     });
 
     const graphDocuments: GraphDocument[] = [];
-    for (const document of documents) {
+    const phaseStarted = Date.now();
+    const convertChunk = async (document: Document): Promise<GraphDocument[]> => {
       try {
-        const docs = await transformer.convertToGraphDocuments([document]);
-        graphDocuments.push(...docs);
+        return await transformer.convertToGraphDocuments([document]);
       } catch (error) {
         console.error("[KG Phase1] chunk extraction failed:", error);
+        return [];
+      }
+    };
+    if (options.utteranceEvidence) {
+      const batches = await mapPool(documents, OVERLAY_PHASE1_CONCURRENCY, convertChunk);
+      for (const docs of batches) graphDocuments.push(...docs);
+      console.log(
+        `[transcript-coref] plain text phase1: chunks=${documents.length} concurrency=${OVERLAY_PHASE1_CONCURRENCY} elapsedMs=${Date.now() - phaseStarted}`,
+      );
+    } else {
+      for (const document of documents) {
+        graphDocuments.push(...(await convertChunk(document)));
       }
     }
     return this.convertToFrontendFormat(graphDocuments);
@@ -237,6 +249,7 @@ export class IterativeGraphExtractorCore {
   ): Promise<NodesAndRelationships> {
     console.log("--- Starting Phase 2: Contextual Refinement ---");
 
+    const phaseStarted = Date.now();
     const chunkResults = await Promise.all(
       documents.map((document) => {
         const localContext = buildLocalContextFromNodes(
@@ -246,6 +259,11 @@ export class IterativeGraphExtractorCore {
         return this.extractPhase2ForDocument(document, localContext, options);
       }),
     );
+    if (options.utteranceEvidence) {
+      console.log(
+        `[transcript-coref] plain text phase2: chunks=${documents.length} elapsedMs=${Date.now() - phaseStarted}`,
+      );
+    }
 
     let merged: NodesAndRelationships = { nodes: [], relationships: [] };
     for (const chunkResult of chunkResults) {
@@ -429,4 +447,28 @@ Maximize correct relationship coverage; duplicates are de-duplicated later.`;
       relationships: finalRelationships,
     };
   }
+}
+
+/** overlay の Phase 1 だけ。既存経路の直列ループは変えない。窓抽出の上限と同じ 4。 */
+const OVERLAY_PHASE1_CONCURRENCY = 4;
+
+async function mapPool<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      const item = items[index];
+      if (item === undefined) continue;
+      results[index] = await fn(item);
+    }
+  };
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return results;
 }

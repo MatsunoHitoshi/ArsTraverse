@@ -332,6 +332,90 @@ describe("overlayPlainTextGraph", () => {
     expect(result.graph.nodes.map((node) => node.id)).toEqual(["n1"]);
   });
 
+  it("maps kanji variants by an exact or partial reading and keeps a one-edit reading pending", () => {
+    const known = entity({
+      entityId: "entity:known:Person:おおつき",
+      name: "大槻秀夫",
+      reading: "おおつきひでお",
+    });
+    const exact = run({
+      entities: [known],
+      graph: {
+        nodes: [
+          { id: "n-otsuki", name: "大月", label: "Person", properties: { reading: "おつき" } },
+          { id: "n-tsuchi", name: "土月", label: "Person", properties: { reading: "おつき" } },
+        ],
+        relationships: [],
+      },
+    });
+    expect(exact.mappings.map((mapping) => mapping.plainNodeId).sort()).toEqual(["n-otsuki", "n-tsuchi"]);
+    expect(exact.mappings.every((mapping) => mapping.reason === "reading_match")).toBe(true);
+    expect(exact.pending).toEqual([]);
+
+    const near = run({
+      entities: [known],
+      graph: {
+        nodes: [{ id: "n-near", name: "大月", label: "Person", properties: { reading: "おつきひでよ" } }],
+        relationships: [],
+      },
+    });
+    expect(near.mappings).toEqual([]);
+    expect(near.pending[0]).toMatchObject({ reason: "reading_near" });
+  });
+
+  it("records why utterance evidence was rejected and accepts a quote that differs by punctuation", () => {
+    const segments = [segment("seg", "s1", "僕は、大槻です。", 1200, 2000)];
+    const person = { id: "n1", name: "大槻", label: "Person" };
+    const place = { id: "n2", name: "研究室", label: "Place" };
+    const result = run({
+      segments,
+      graph: {
+        nodes: [person, place],
+        relationships: [
+          { id: "r-missing", type: "AT", sourceId: "n1", targetId: "n2" },
+          {
+            id: "r-unknown",
+            type: "AT",
+            sourceId: "n1",
+            targetId: "n2",
+            properties: { segmentId: "missing", quote: "大槻" },
+          },
+          { id: "r-no-quote", type: "AT", sourceId: "n1", targetId: "n2", properties: { segmentId: "seg" } },
+          {
+            id: "r-mismatch",
+            type: "AT",
+            sourceId: "n1",
+            targetId: "n2",
+            properties: { segmentId: "seg", quote: "存在しない文" },
+          },
+          {
+            id: "r-loose",
+            type: "AT",
+            sourceId: "n1",
+            targetId: "n2",
+            properties: { segmentId: "seg", quote: "僕は大槻です" },
+          },
+        ],
+      },
+    });
+    const warning = result.warnings.find((item) => item.code === "invalid_relation_evidence");
+    expect(warning).toMatchObject({
+      count: 4,
+      reasons: [
+        { reason: "missing_quote", count: 1 },
+        { reason: "missing_segment_id", count: 1 },
+        { reason: "quote_not_found", count: 1 },
+        { reason: "unknown_segment_id", count: 1 },
+      ].sort((a, b) => a.reason.localeCompare(b.reason)),
+    });
+    expect(warning?.reasons?.reduce((sum, item) => sum + item.count, 0)).toBe(warning?.count);
+    expect(result.sourceGraph.relationships.find((relation) => relation.id === "r-loose")?.properties).toMatchObject({
+      segmentId: "seg",
+      quote: "僕は、大槻です",
+      startMs: 1200,
+    });
+  });
+
   it("splits a pronoun node only when every relation names one segment", () => {
     const first = entity({ entityId: "entity:speaker:p1", name: "山田", speakerIds: ["p1"] });
     const second = entity({ entityId: "entity:speaker:p2", name: "田中", speakerIds: ["p2"] });
@@ -569,7 +653,7 @@ describe("overlay reapplication", () => {
       }),
       estimateReadings: async () => {
         estimates += 1;
-        return { "大月さん": "おおつき" };
+        return { readings: { "大月さん": "おおつき" }, failedNames: [] };
       },
     });
     expect(estimates).toBe(1);
@@ -587,6 +671,49 @@ describe("overlay reapplication", () => {
       plainTextGraph: extracted.plainTextOverlay?.sourceGraph,
     });
     expect(again.plainTextOverlay?.mappings).toEqual(extracted.plainTextOverlay?.mappings);
-    expect(estimates).toBe(1);
+    expect(extracted.meta.timings?.corefMs).toBeGreaterThanOrEqual(0);
+    expect(extracted.meta.timings?.plainTextMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("estimates only person-like names and keeps a warning when a batch fails", async () => {
+    const callModel: TranscriptWindowModelCaller = async () => ({
+      rawMentions: [],
+      rawRelations: [],
+      evidences: [],
+    });
+    let requested: string[] = [];
+    const input = ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "青木" }],
+      knownEntities: [{ name: "青木", label: "Person", reading: "あおき" }],
+      options: { overlayPlainText: true },
+    });
+    const extracted = await runExtractKGFromTranscript(input, {
+      callModel,
+      extractPlainText: async () => ({
+        nodes: [
+          { id: "person", name: "青木", label: "Person" },
+          { id: "failed", name: "山田", label: "Person" },
+          { id: "org", name: "研究室", label: "Organization" },
+          { id: "pronoun", name: "僕" },
+        ],
+        relationships: [],
+      }),
+      estimateReadings: async (names) => {
+        requested = [...names];
+        return {
+          readings: { 青木: "あおき" },
+          failedNames: names.filter((name) => name === "山田"),
+        };
+      },
+    });
+    expect(requested.sort()).toEqual(["山田", "青木"]);
+    expect(extracted.plainTextOverlay?.sourceGraph.nodes.find((node) => node.name === "青木")?.properties?.reading).toBe("あおき");
+    expect(extracted.plainTextOverlay?.mappings.find((mapping) => mapping.plainNodeId === "person")).toMatchObject({
+      reading: "あおき",
+    });
+    expect(extracted.plainTextOverlay?.warnings).toEqual([
+      expect.objectContaining({ code: "reading_estimation_failed", count: 1 }),
+    ]);
   });
 });

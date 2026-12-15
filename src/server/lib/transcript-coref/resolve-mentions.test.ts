@@ -244,6 +244,71 @@ describe("resolveMentions names", () => {
   });
 });
 
+describe("resolveMentions speaker readings", () => {
+  it("keeps a name reading and ignores a pronoun reading on the same speaker", () => {
+    const result = run({
+      speakers: [speaker("s1", "青木", ["青木さん"])],
+      segments: [segment("seg1", "s1", "僕は青木さんです")],
+      mentions: [
+        mention({
+          mentionId: "m-pro",
+          surface: "僕",
+          kind: "pronoun_1st",
+          speakerId: "s1",
+          reading: "あかぎひでお",
+        }),
+        mention({
+          mentionId: "m-name",
+          surface: "青木さん",
+          kind: "name",
+          speakerId: "s1",
+          reading: "あおき",
+          startOffset: 2,
+        }),
+      ],
+    });
+    const speakerEntity = result.entities.find((item) => item.speakerIds.includes("s1"));
+    expect(speakerEntity?.reading).toBe("あおき");
+  });
+
+  it("does not copy another person's reading onto the speaker through a pronoun or a mismatched name", () => {
+    const result = run({
+      speakers: [speaker("s1", "タツル・ハタヤマ", ["タツル"])],
+      segments: [segment("seg1", "s1", "僕は大槻です")],
+      mentions: [
+        mention({
+          mentionId: "m-pro",
+          surface: "僕",
+          kind: "pronoun_1st",
+          speakerId: "s1",
+          reading: "おおつきひでお",
+        }),
+        mention({
+          mentionId: "m-other",
+          surface: "大槻",
+          kind: "name",
+          speakerId: "s1",
+          reading: "おおつきひでお",
+          startOffset: 2,
+        }),
+        mention({
+          mentionId: "m-self",
+          surface: "タツル",
+          kind: "name",
+          speakerId: "s1",
+          reading: "たつる",
+          startOffset: 0,
+        }),
+      ],
+    });
+    const speakerEntity = result.entities.find((item) => item.speakerIds.includes("s1"));
+    expect(speakerEntity?.reading).toBe("たつる");
+    const other = result.entities.find((item) => item.name.includes("大槻"));
+    expect(other?.reading).toBe("おおつきひでお");
+    expect(other?.entityId).not.toBe(speakerEntity?.entityId);
+  });
+});
+
 describe("resolveMentions pronouns", () => {
   it("links a first-person mention to the utterance speaker", () => {
     const result = run({

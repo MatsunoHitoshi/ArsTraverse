@@ -80,11 +80,29 @@ export const PlainTextOverlayUnmatchedSchema = z.object({
 });
 
 export const PlainTextOverlayWarningSchema = z.object({
-  code: z.enum(["same_entity_relation", "invalid_relation_evidence"]),
+  code: z.enum([
+    "same_entity_relation",
+    "invalid_relation_evidence",
+    "reading_estimation_failed",
+  ]),
   windowId: z.string(),
   detail: z.string(),
   count: z.number().int().nonnegative(),
   relationIds: z.array(z.string()),
+  /** `invalid_relation_evidence` のときだけ付く。件数の合計は count と一致する。 */
+  reasons: z
+    .array(
+      z.object({
+        reason: z.enum([
+          "missing_segment_id",
+          "unknown_segment_id",
+          "missing_quote",
+          "quote_not_found",
+        ]),
+        count: z.number().int().nonnegative(),
+      }),
+    )
+    .optional(),
 });
 
 export const PlainTextOverlaySchema = z.object({
