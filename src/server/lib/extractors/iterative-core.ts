@@ -39,10 +39,12 @@ export const UTTERANCE_RELATION_PROPERTIES = ["segmentId", "quote"] as const;
 const UTTERANCE_EVIDENCE_PROMPT = `## Utterance position
 Some lines start with a marker of the form [seg:<id>]. The marker is not part of the text.
 For every relationship, set properties segmentId and quote.
-segmentId is the id inside the marker of the line that states the relationship.
-quote is a verbatim substring of that line and must not include the marker.
+segmentId and quote must both come from the same segment.
+segmentId is the id inside the marker of that segment.
+quote is a verbatim substring of that same segment's text.
+Never include a [seg:<id>] marker in quote. Copy the words only, not the marker.
 Never put a marker in a node id or a node name.
-If you cannot tell which line states the relationship, omit segmentId and quote.`;
+If you cannot take both segmentId and quote from the same segment, omit segmentId and quote.`;
 
 /**
  * 通常の文書抽出と同じプロンプト。utteranceEvidence が true のときだけ位置の指示を足す。

@@ -51,6 +51,9 @@ describe("plain text extraction without utterance evidence", () => {
     expect(resolveExtractorPrompt({ utteranceEvidence: true }).startsWith(PREVIOUS_PLAIN_TEXT_SYSTEM_PROMPT)).toBe(
       true,
     );
+    const withEvidence = resolveExtractorPrompt({ utteranceEvidence: true });
+    expect(withEvidence).toContain("segmentId and quote must both come from the same segment");
+    expect(withEvidence).toContain("Never include a [seg:<id>] marker in quote");
     expect(resolveTransformerFields(true)).toEqual({
       relationshipProperties: ["segmentId", "quote"],
     });
