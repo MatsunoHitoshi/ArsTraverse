@@ -4,6 +4,8 @@ import type { PlainTextGraph } from "./schema";
 const SEGMENT_MARKER = /\[seg:([^\]]+)\]/g;
 const SEGMENT_JOIN = "\n";
 const EVIDENCE_REASONS_PROPERTY = "evidenceReasons";
+/** 印を外して trim した quote がこの文字数以下で、窓内の候補が複数なら付け替えない。 */
+const AMBIGUOUS_SHORT_QUOTE_CHARS = 4;
 
 /** 指定 segment の前後を見る距離。近い順に -1, +1, -2, +2。 */
 export const UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS = 2;
@@ -12,6 +14,7 @@ export const UTTERANCE_EVIDENCE_MATCH_REASONS = [
   "segment_marker_stripped",
   "neighbor_segment",
   "concatenated_segments",
+  "ambiguous",
 ] as const;
 
 export type UtteranceEvidenceMatchReason = (typeof UTTERANCE_EVIDENCE_MATCH_REASONS)[number];
@@ -20,7 +23,8 @@ export type UtteranceEvidenceReason =
   | "missing_segment_id"
   | "unknown_segment_id"
   | "missing_quote"
-  | "quote_not_found";
+  | "quote_not_found"
+  | "ambiguous_short_quote";
 
 export type UtteranceEvidenceMode = "strict" | "expanded";
 
@@ -91,6 +95,9 @@ export function transcriptWithSegmentMarkers(segments: readonly { segmentId: str
  * 指定 segment に無いときは、距離 1 から半径まで負側、正側の順で前後を見る。
  * それでも無いときは、その窓の中の連続 segment を連結して見る。
  * 連結で見つかったときは、重なりの開始 segment に segmentId を付け替える。
+ * 指定 segment 自身に一致するときは、窓内のほかの候補があってもそのまま有効にする。
+ * 付け替え先が複数あり、印を外して trim した quote が 4 文字以下のときは付け替えない。
+ * 5 文字以上で複数候補のときは最も近い候補を使い、`ambiguous` を理由に残す。
  * 付け替えや印の除去をした関係は `evidenceReasons` に理由コードを残す。
  * 発話が特定できない関係は残し、位置フィールドだけ外す。
  * 印はノード名に残さない。
@@ -263,28 +270,60 @@ function resolveEvidence(
   if (direct) return accepted(direct, matchReasons(markerStripped));
   if (mode === "strict") return rejected("quote_not_found");
 
+  const candidates = windowCandidates(segments, anchorIndex, quote);
+  const winner = candidates[0];
+  if (!winner) return rejected("quote_not_found");
+  if (candidates.length > 1 && quoteCharCount(quote) <= AMBIGUOUS_SHORT_QUOTE_CHARS) {
+    return rejected("ambiguous_short_quote");
+  }
+  return accepted(winner.evidence, matchReasons(markerStripped, winner.kind, candidates.length > 1));
+}
+
+type WindowCandidate = {
+  evidence: EvidenceHit;
+  kind: "neighbor_segment" | "concatenated_segments";
+  key: string;
+};
+
+/** 近い単一 segment を先に入れ、同じ重なり範囲は先に入れた候補だけ残す。 */
+function windowCandidates(
+  segments: readonly UtteranceEvidenceSegment[],
+  anchorIndex: number,
+  quote: string,
+): WindowCandidate[] {
+  const byKey = new Map<string, WindowCandidate>();
+  const add = (candidate: WindowCandidate) => {
+    if (!byKey.has(candidate.key)) byKey.set(candidate.key, candidate);
+  };
   for (const index of neighborIndexes(anchorIndex, segments.length)) {
     const segment = segments[index];
     if (!segment) continue;
     const matched = matchInSegment(segment, quote);
-    if (matched) return accepted(matched, matchReasons(markerStripped, "neighbor_segment"));
+    if (!matched) continue;
+    add({ evidence: matched, kind: "neighbor_segment", key: `${index}:${index}` });
   }
-
   for (const span of concatenatedSpans(segments, anchorIndex)) {
-    const matched = matchJoined(span, quote);
-    if (matched) return accepted(matched, matchReasons(markerStripped, "concatenated_segments"));
+    const matched = matchJoined(span.parts, quote, span.startIndex);
+    if (!matched) continue;
+    add({ evidence: matched.evidence, kind: "concatenated_segments", key: matched.key });
   }
-  return rejected("quote_not_found");
+  return [...byKey.values()];
 }
 
 function matchReasons(
   markerStripped: boolean,
-  kind?: UtteranceEvidenceMatchReason,
+  kind?: "neighbor_segment" | "concatenated_segments",
+  ambiguous = false,
 ): UtteranceEvidenceMatchReason[] {
   const reasons: UtteranceEvidenceMatchReason[] = [];
   if (markerStripped) reasons.push("segment_marker_stripped");
   if (kind) reasons.push(kind);
+  if (ambiguous) reasons.push("ambiguous");
   return reasons;
+}
+
+function quoteCharCount(quote: string): number {
+  return Array.from(quote).length;
 }
 
 function matchInSegment(segment: UtteranceEvidenceSegment, quote: string): EvidenceHit | null {
@@ -297,23 +336,36 @@ function matchInSegment(segment: UtteranceEvidenceSegment, quote: string): Evide
   };
 }
 
-function matchJoined(segments: readonly UtteranceEvidenceSegment[], quote: string): EvidenceHit | null {
+function matchJoined(
+  segments: readonly UtteranceEvidenceSegment[],
+  quote: string,
+  absoluteStart: number,
+): { evidence: EvidenceHit; key: string } | null {
   const joined = joinSegments(segments);
   const span = findQuoteOffsetLoose(joined.text, quote);
   if (!span) return null;
   let start: UtteranceEvidenceSegment | undefined;
   let covered = 0;
-  for (const piece of joined.pieces) {
+  let first = -1;
+  let last = -1;
+  for (let index = 0; index < joined.pieces.length; index++) {
+    const piece = joined.pieces[index];
+    if (!piece) continue;
     const overlaps = span.startOffset < piece.textEnd && span.endOffset > piece.textStart;
     if (!overlaps) continue;
+    if (first < 0) first = index;
+    last = index;
     covered += 1;
     start ??= piece.segment;
   }
-  if (!start || covered < 2) return null;
+  if (!start || covered < 2 || first < 0 || last < 0) return null;
   return {
-    segmentId: start.segmentId,
-    quote: joined.text.slice(span.startOffset, span.endOffset),
-    startMs: start.startMs,
+    evidence: {
+      segmentId: start.segmentId,
+      quote: joined.text.slice(span.startOffset, span.endOffset),
+      startMs: start.startMs,
+    },
+    key: `${absoluteStart + first}:${absoluteStart + last}`,
   };
 }
 
@@ -348,7 +400,7 @@ function neighborIndexes(anchorIndex: number, count: number): number[] {
 function concatenatedSpans(
   segments: readonly UtteranceEvidenceSegment[],
   anchorIndex: number,
-): UtteranceEvidenceSegment[][] {
+): { parts: UtteranceEvidenceSegment[]; startIndex: number }[] {
   const from = Math.max(0, anchorIndex - UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
   const to = Math.min(segments.length - 1, anchorIndex + UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
   const spans: {
@@ -374,7 +426,7 @@ function concatenatedSpans(
     }
   }
   spans.sort((a, b) => a.length - b.length || a.maxDistance - b.maxDistance || a.startIndex - b.startIndex);
-  return spans.map((span) => span.parts);
+  return spans.map((span) => ({ parts: span.parts, startIndex: span.startIndex }));
 }
 
 function lastSegmentIndex(segments: readonly UtteranceEvidenceSegment[], segmentId: string): number {

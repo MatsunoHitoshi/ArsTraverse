@@ -99,33 +99,41 @@ describe("applyUtteranceEvidence", () => {
   });
 
   it("reassigns segmentId to the nearest segment in order -1, +1, -2, +2", () => {
-    const nearer = run([relation("r", { segmentId: "s2", quote: "hit" })], [
-      { segmentId: "s0", text: "hit", startMs: 10 },
-      { segmentId: "s1", text: "hit", startMs: 20 },
+    const nearer = run([relation("r", { segmentId: "s2", quote: "alpha" })], [
+      { segmentId: "s0", text: "alpha", startMs: 10 },
+      { segmentId: "s1", text: "alpha", startMs: 20 },
       { segmentId: "s2", text: "anchor", startMs: 30 },
-      { segmentId: "s3", text: "hit", startMs: 40 },
+      { segmentId: "s3", text: "alpha", startMs: 40 },
     ]);
     expect(propertiesOf(nearer, "r")).toMatchObject({
       segmentId: "s1",
       startMs: 20,
-      evidenceReasons: "neighbor_segment",
+      evidenceReasons: "neighbor_segment,ambiguous",
     });
 
-    const negativeBeforePositive = run([relation("r", { segmentId: "s1", quote: "hit" })], [
-      { segmentId: "s0", text: "hit", startMs: 10 },
+    const negativeBeforePositive = run([relation("r", { segmentId: "s1", quote: "alpha" })], [
+      { segmentId: "s0", text: "alpha", startMs: 10 },
       { segmentId: "s1", text: "anchor", startMs: 20 },
-      { segmentId: "s2", text: "hit", startMs: 30 },
+      { segmentId: "s2", text: "alpha", startMs: 30 },
     ]);
-    expect(propertiesOf(negativeBeforePositive, "r")).toMatchObject({ segmentId: "s0", startMs: 10 });
+    expect(propertiesOf(negativeBeforePositive, "r")).toMatchObject({
+      segmentId: "s0",
+      startMs: 10,
+      evidenceReasons: "neighbor_segment,ambiguous",
+    });
 
-    const secondDistance = run([relation("r", { segmentId: "s2", quote: "hit" })], [
-      { segmentId: "s0", text: "hit", startMs: 10 },
+    const secondDistance = run([relation("r", { segmentId: "s2", quote: "alpha" })], [
+      { segmentId: "s0", text: "alpha", startMs: 10 },
       { segmentId: "s1", text: "no", startMs: 20 },
       { segmentId: "s2", text: "anchor", startMs: 30 },
       { segmentId: "s3", text: "no", startMs: 40 },
-      { segmentId: "s4", text: "hit", startMs: 50 },
+      { segmentId: "s4", text: "alpha", startMs: 50 },
     ]);
-    expect(propertiesOf(secondDistance, "r")).toMatchObject({ segmentId: "s0", startMs: 10 });
+    expect(propertiesOf(secondDistance, "r")).toMatchObject({
+      segmentId: "s0",
+      startMs: 10,
+      evidenceReasons: "neighbor_segment,ambiguous",
+    });
 
     const positive = run([relation("r", { segmentId: "s1", quote: "five six" })]);
     expect(propertiesOf(positive, "r")).toEqual({
@@ -283,6 +291,103 @@ describe("applyUtteranceEvidence", () => {
   });
 });
 
+describe("ambiguous window matches", () => {
+  it("leaves a quote of four characters or fewer invalid when several window candidates match", () => {
+    const neighbors = run([relation("r", { segmentId: "s1", quote: "abcd" })], [
+      { segmentId: "s0", text: "abcd", startMs: 1 },
+      { segmentId: "s1", text: "anchor", startMs: 2 },
+      { segmentId: "s2", text: "abcd", startMs: 3 },
+    ]);
+    expect(propertiesOf(neighbors, "r")).toBeUndefined();
+    expect(neighbors.adjustments).toEqual([]);
+    expect(neighbors.matchReasons).toEqual([]);
+    expect(neighbors.warning).toMatchObject({
+      count: 1,
+      relationIds: ["r"],
+      reasons: [{ reason: "ambiguous_short_quote", count: 1 }],
+    });
+    expect(neighbors.warning?.reasons.reduce((sum, item) => sum + item.count, 0)).toBe(neighbors.warning?.count);
+
+    const joined = run([relation("r", { segmentId: "s2", quote: "[seg:other] abcd" })], [
+      { segmentId: "s0", text: "ab", startMs: 1 },
+      { segmentId: "s1", text: "cd", startMs: 2 },
+      { segmentId: "s2", text: "anchor", startMs: 3 },
+      { segmentId: "s3", text: "ab", startMs: 4 },
+      { segmentId: "s4", text: "cd", startMs: 5 },
+    ]);
+    expect(propertiesOf(joined, "r")).toBeUndefined();
+    expect(joined.warning?.reasons).toEqual([{ reason: "ambiguous_short_quote", count: 1 }]);
+  });
+
+  it("keeps the nearest of several candidates and records ambiguous when the quote has five or more characters", () => {
+    const neighbors = run([relation("r", { segmentId: "s1", quote: "abcde" })], [
+      { segmentId: "s0", text: "abcde", startMs: 10 },
+      { segmentId: "s1", text: "anchor", startMs: 20 },
+      { segmentId: "s2", text: "abcde", startMs: 30 },
+    ]);
+    expect(propertiesOf(neighbors, "r")).toEqual({
+      segmentId: "s0",
+      quote: "abcde",
+      startMs: 10,
+      evidenceReasons: "neighbor_segment,ambiguous",
+    });
+    expect(neighbors.adjustments).toEqual([
+      {
+        relationId: "r",
+        fromSegmentId: "s1",
+        toSegmentId: "s0",
+        reasons: ["neighbor_segment", "ambiguous"],
+      },
+    ]);
+    expect(neighbors.matchReasons).toEqual([
+      { reason: "ambiguous", count: 1 },
+      { reason: "neighbor_segment", count: 1 },
+    ]);
+    expect(neighbors.warning).toBeUndefined();
+
+    const joined = run([relation("r", { segmentId: "s2", quote: "abcdeX" })], [
+      { segmentId: "s0", text: "abcde", startMs: 10 },
+      { segmentId: "s1", text: "X", startMs: 20 },
+      { segmentId: "s2", text: "anchor", startMs: 30 },
+      { segmentId: "s3", text: "abcde", startMs: 40 },
+      { segmentId: "s4", text: "X", startMs: 50 },
+    ]);
+    expect(propertiesOf(joined, "r")).toEqual({
+      segmentId: "s0",
+      quote: "abcde\nX",
+      startMs: 10,
+      evidenceReasons: "concatenated_segments,ambiguous",
+    });
+  });
+
+  it("does not record ambiguous when the window has one candidate", () => {
+    const neighbor = run([relation("r", { segmentId: "s1", quote: "abcd" })], [
+      { segmentId: "s0", text: "other", startMs: 1 },
+      { segmentId: "s1", text: "anchor", startMs: 2 },
+      { segmentId: "s2", text: "abcd", startMs: 3 },
+    ]);
+    expect(propertiesOf(neighbor, "r")).toEqual({
+      segmentId: "s2",
+      quote: "abcd",
+      startMs: 3,
+      evidenceReasons: "neighbor_segment",
+    });
+
+    const joined = run([relation("r", { segmentId: "s1", quote: "abcd" })], [
+      { segmentId: "s0", text: "zz", startMs: 1 },
+      { segmentId: "s1", text: "anchor", startMs: 2 },
+      { segmentId: "s2", text: "ab", startMs: 3 },
+      { segmentId: "s3", text: "cd", startMs: 4 },
+    ]);
+    expect(propertiesOf(joined, "r")).toEqual({
+      segmentId: "s2",
+      quote: "ab\ncd",
+      startMs: 3,
+      evidenceReasons: "concatenated_segments",
+    });
+  });
+});
+
 describe("compareUtteranceEvidence", () => {
   it("counts strict misses that expanded checks recover, by reason", () => {
     const report = compareUtteranceEvidence({
@@ -322,8 +427,42 @@ describe("compareUtteranceEvidence", () => {
     });
     const failureTotal = report.expanded.reasons
       .filter((item) =>
-        ["missing_segment_id", "unknown_segment_id", "missing_quote", "quote_not_found"].includes(item.reason),
+        ["missing_segment_id", "unknown_segment_id", "missing_quote", "quote_not_found", "ambiguous_short_quote"].includes(
+          item.reason,
+        ),
       )
+      .reduce((sum, item) => sum + item.count, 0);
+    expect(failureTotal).toBe(report.expanded.invalid);
+  });
+
+  it("counts ambiguous short quotes as invalid and ambiguous longer quotes as matches", () => {
+    const window = [
+      { segmentId: "s0", text: "abcd", startMs: 0 },
+      { segmentId: "s1", text: "anchor", startMs: 1 },
+      { segmentId: "s2", text: "abcd", startMs: 2 },
+      { segmentId: "s3", text: "abcde", startMs: 3 },
+      { segmentId: "s4", text: "abcde", startMs: 4 },
+    ];
+    const report = compareUtteranceEvidence({
+      segments: window,
+      relations: [
+        { id: "short", properties: { segmentId: "s1", quote: "abcd" } },
+        { id: "long", properties: { segmentId: "s2", quote: "abcde" } },
+        { id: "single", properties: { segmentId: "s0", quote: "anchor" } },
+      ],
+    });
+    expect(report.expanded).toEqual({
+      relations: 3,
+      validated: 2,
+      invalid: 1,
+      reasons: [
+        { reason: "ambiguous", count: 1 },
+        { reason: "ambiguous_short_quote", count: 1 },
+        { reason: "neighbor_segment", count: 2 },
+      ],
+    });
+    const failureTotal = report.expanded.reasons
+      .filter((item) => item.reason === "ambiguous_short_quote")
       .reduce((sum, item) => sum + item.count, 0);
     expect(failureTotal).toBe(report.expanded.invalid);
   });

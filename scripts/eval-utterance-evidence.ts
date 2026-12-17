@@ -19,6 +19,9 @@
  * expanded は quote から [seg:...] を外してから、指定 segment、
  * 前後の窓（近い順に -1, +1, -2, +2）、その窓の連続 segment を連結したテキスト、の順に照合する。
  * 連結で見つかった segmentId は、重なりの開始 segment になる。
+ * 指定 segment 自身に一致するときは、ほかに候補があっても有効のままにする。
+ * 窓内の候補が複数で、印を外して trim した quote が 4 文字以下のときは付け替えず ambiguous_short_quote にする。
+ * 5 文字以上で複数候補のときは最も近い候補を使い、理由に ambiguous を足す。
  *
  * 出力の validated / invalid は関係件数。
  * reasons は失敗コードと、expanded では一致の理由コード。
