@@ -44,6 +44,14 @@ export const ExtractKGFromTranscriptOptionsSchema = z.object({
   honorificStrip: HonorificStripModeSchema.default("both"),
   /** true のとき、既存のプレーンテキスト抽出の上に解決結果を重ねる。既定は false。 */
   overlayPlainText: z.boolean().default(false),
+  /**
+   * true のときだけ、重ね合わせ用プレーンテキスト抽出のノード名翻訳をしない。
+   * gpt-6-luna も、翻訳キャッシュの参照と書き込みも呼ばない。
+   * 未指定と false は翻訳する。`overlayPlainText` とは独立で、重ね合わせだけでは翻訳は止まらない。
+   * 翻訳を飛ばしたノードの `properties.name_ja` と `properties.name_en` は抽出器の値のまま。
+   * モデルが返さなかったときは空文字 `""` で、null にはせず、日本語名のコピーもしない。
+   */
+  skipTranslation: z.boolean().default(false),
 });
 
 const FILLED_OPTIONS = {
@@ -51,6 +59,7 @@ const FILLED_OPTIONS = {
   emitUnresolved: true,
   honorificStrip: "both" as const,
   overlayPlainText: false,
+  skipTranslation: false,
 };
 
 export const PlainTextGraphSchema = z.object({

@@ -717,3 +717,94 @@ describe("overlay reapplication", () => {
     ]);
   });
 });
+
+describe("skipTranslation", () => {
+  const callModel: TranscriptWindowModelCaller = async () => ({
+    rawMentions: [],
+    rawRelations: [],
+    evidences: [],
+  });
+
+  function input(options: { overlayPlainText?: boolean; skipTranslation?: boolean }) {
+    return ExtractKGFromTranscriptInputSchema.parse({
+      speakers: [{ speakerId: "s", displayName: "司会" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "青木" }],
+      options,
+    });
+  }
+
+  it("asks for translation when overlay is on and skipTranslation is omitted or false", async () => {
+    const seen: Array<{ utteranceEvidence?: boolean; skipTranslation?: boolean } | undefined> = [];
+    const extractPlainText = async (
+      _text: string,
+      options?: { utteranceEvidence?: boolean; skipTranslation?: boolean },
+    ) => {
+      seen.push(options);
+      return {
+        nodes: [{ id: "n1", name: "青木", label: "Person", properties: { name_ja: "青木", name_en: "Aoki" } }],
+        relationships: [],
+      };
+    };
+    await runExtractKGFromTranscript(input({ overlayPlainText: true }), {
+      callModel,
+      extractPlainText,
+      estimateReadings: async () => ({ readings: {}, failedNames: [] }),
+    });
+    await runExtractKGFromTranscript(input({ overlayPlainText: true, skipTranslation: false }), {
+      callModel,
+      extractPlainText,
+      estimateReadings: async () => ({ readings: {}, failedNames: [] }),
+    });
+    expect(seen).toEqual([
+      { utteranceEvidence: true, skipTranslation: false },
+      { utteranceEvidence: true, skipTranslation: false },
+    ]);
+  });
+
+  it("skips translation only when asked, and keeps the extractor name_en on the source graph", async () => {
+    let plainCalls = 0;
+    const extracted = await runExtractKGFromTranscript(
+      input({ overlayPlainText: true, skipTranslation: true }),
+      {
+        callModel,
+        extractPlainText: async (_text, options) => {
+          plainCalls += 1;
+          expect(options).toEqual({ utteranceEvidence: true, skipTranslation: true });
+          return {
+            nodes: [
+              {
+                id: "n1",
+                name: "青木",
+                label: "Person",
+                properties: { name_ja: "", name_en: "" },
+              },
+            ],
+            relationships: [],
+          };
+        },
+        estimateReadings: async () => ({ readings: {}, failedNames: [] }),
+      },
+    );
+    expect(plainCalls).toBe(1);
+    expect(extracted.plainTextOverlay?.sourceGraph.nodes[0]?.properties).toMatchObject({
+      name_ja: "",
+      name_en: "",
+    });
+  });
+
+  it("does not extract plain text when overlay is off, even if translation is skipped", async () => {
+    let plainCalls = 0;
+    const extracted = await runExtractKGFromTranscript(
+      input({ overlayPlainText: false, skipTranslation: true }),
+      {
+        callModel,
+        extractPlainText: async () => {
+          plainCalls += 1;
+          return { nodes: [], relationships: [] };
+        },
+      },
+    );
+    expect(plainCalls).toBe(0);
+    expect(extracted.plainTextOverlay).toBeUndefined();
+  });
+});

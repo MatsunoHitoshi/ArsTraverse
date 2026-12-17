@@ -32,7 +32,7 @@ export type RunExtractKGFromTranscriptOptions = ExtractTranscriptMentionsOptions
   /** `overlayPlainText` が true のときだけ呼ぶ。既存のプレーンテキスト抽出をそのまま渡す。 */
   extractPlainText?: (
     text: string,
-    options?: { utteranceEvidence?: boolean },
+    options?: { utteranceEvidence?: boolean; skipTranslation?: boolean },
   ) => Promise<PlainTextGraph | null>;
   /** 人物ノードの読みをまとめて推定する。再計算では呼ばない。 */
   estimateReadings?: (names: readonly string[]) => Promise<ReadingEstimationResult>;
@@ -177,6 +177,7 @@ async function loadPlainText(
   }
   return options.extractPlainText(transcriptWithSegmentMarkers(input.segments), {
     utteranceEvidence: true,
+    skipTranslation: input.options?.skipTranslation === true,
   });
 }
 

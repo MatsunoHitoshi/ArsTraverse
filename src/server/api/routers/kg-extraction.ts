@@ -563,11 +563,13 @@ function throwTranscriptProcedureError(error: unknown): never {
 /**
  * プレーンテキストからKGを抽出するサーバ用ヘルパー。
  * generateMetaGraphFromText などから直接呼ぶ。
+ * `options.skipTranslation` が true のときだけノード名翻訳をしない。未指定は翻訳する。
+ * 通常の文書抽出の呼び出しは第3引数を渡さない。
  */
 export async function runExtractKGFromPlainText(
   plainText: string,
   customMappingRules?: CustomMappingRules,
-  options?: { utteranceEvidence?: boolean },
+  options?: { utteranceEvidence?: boolean; skipTranslation?: boolean },
 ): Promise<{
   nodes: Array<{
     id: string;
@@ -629,7 +631,12 @@ export async function runExtractKGFromPlainText(
       })),
     };
     const disambiguated = dataDisambiguation(normalized);
-    const graphDocument = await completeTranslateProperties(disambiguated);
+    // skipTranslation は文字起こしのオプトインだけが true にする。未指定は翻訳する。
+    // true のとき name_ja / name_en は抽出器のまま（無いときは空文字）で、翻訳キャッシュも触らない。
+    const graphDocument =
+      options?.skipTranslation === true
+        ? disambiguated
+        : await completeTranslateProperties(disambiguated);
     return formGraphDataForFrontend(graphDocument);
   } finally {
     await fs.unlink(tmpPath).catch(() => undefined);
