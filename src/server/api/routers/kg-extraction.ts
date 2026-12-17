@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { TRPCError } from "@trpc/server";
 import { publicProcedure } from "../trpc";
 import { writeLocalFileFromUrl } from "@/app/_utils/sys/file";
 import { textInspect } from "@/app/_utils/text/text-inspector";
@@ -27,6 +28,15 @@ import {
   ExtractPhase2InputSchema,
   FinalizeGraphInputSchema,
 } from "../schemas/knowledge-graph";
+import {
+  ExtractKGFromTranscriptInputSchema,
+  ResolveMentionsInputSchema,
+  estimatePersonNameReadings,
+  runExtractKGFromTranscript,
+  runResolveTranscriptMentions,
+  TranscriptConcurrencyLimitError,
+  TranscriptWindowLimitError,
+} from "@/server/lib/transcript-coref";
 
 export const extractionProcedures = {
   finalizeGraph: publicProcedure
@@ -485,6 +495,24 @@ Output:`;
       }
     }),
 
+  extractKGFromTranscript: publicProcedure
+    .input(ExtractKGFromTranscriptInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      try {
+        return await runExtractKGFromTranscript(input, {
+          signal: ctx.signal,
+          extractPlainText: (text, options) => runExtractKGFromPlainText(text, undefined, options),
+          estimateReadings: (names) => estimatePersonNameReadings(names, { signal: ctx.signal }),
+        });
+      } catch (error) {
+        throwTranscriptProcedureError(error);
+      }
+    }),
+
+  resolveTranscriptMentions: publicProcedure
+    .input(ResolveMentionsInputSchema)
+    .mutation(({ input }) => runResolveTranscriptMentions(input)),
+
   textInspect: publicProcedure
     .input(TestInspectInputSchema)
     .mutation(async ({ input }) => {
@@ -512,13 +540,36 @@ Output:`;
     }),
 };
 
+function throwTranscriptProcedureError(error: unknown): never {
+  if (error instanceof Error && error.name === "AbortError") {
+    throw new TRPCError({
+      code: "CLIENT_CLOSED_REQUEST",
+      message: "Transcript extraction was cancelled",
+    });
+  }
+  if (
+    error instanceof TranscriptWindowLimitError ||
+    error instanceof TranscriptConcurrencyLimitError
+  ) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+  }
+  console.error("extractKGFromTranscript failed:", error);
+  throw new TRPCError({
+    code: "INTERNAL_SERVER_ERROR",
+    message: "Transcript extraction failed",
+  });
+}
+
 /**
  * プレーンテキストからKGを抽出するサーバ用ヘルパー。
  * generateMetaGraphFromText などから直接呼ぶ。
+ * `options.skipTranslation` が true のときだけノード名翻訳をしない。未指定は翻訳する。
+ * 通常の文書抽出の呼び出しは第3引数を渡さない。
  */
 export async function runExtractKGFromPlainText(
   plainText: string,
   customMappingRules?: CustomMappingRules,
+  options?: { utteranceEvidence?: boolean; skipTranslation?: boolean },
 ): Promise<{
   nodes: Array<{
     id: string;
@@ -551,6 +602,7 @@ export async function runExtractKGFromPlainText(
       isPlaneTextMode: true,
       schema,
       customMappingRules,
+      utteranceEvidence: options?.utteranceEvidence,
     });
     if (!nodesAndRelationships) return null;
     const normalized = {
@@ -579,7 +631,12 @@ export async function runExtractKGFromPlainText(
       })),
     };
     const disambiguated = dataDisambiguation(normalized);
-    const graphDocument = await completeTranslateProperties(disambiguated);
+    // skipTranslation は文字起こしのオプトインだけが true にする。未指定は翻訳する。
+    // true のとき name_ja / name_en は抽出器のまま（無いときは空文字）で、翻訳キャッシュも触らない。
+    const graphDocument =
+      options?.skipTranslation === true
+        ? disambiguated
+        : await completeTranslateProperties(disambiguated);
     return formGraphDataForFrontend(graphDocument);
   } finally {
     await fs.unlink(tmpPath).catch(() => undefined);

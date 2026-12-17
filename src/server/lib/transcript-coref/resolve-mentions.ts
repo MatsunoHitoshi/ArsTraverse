@@ -1,14 +1,24 @@
 import {
   type CompiledAffixConfig,
   compileAffixConfig,
+  compileCorefRelationTypes,
+  compilePersonLabels,
+  isPersonLabel,
 } from "./affix-config";
 import { buildTranscriptGraph } from "./build-graph";
 import {
   type NormalizedName,
   classifyPronoun,
+  isHiraganaKey,
+  isListedReferringExpression,
   isPartialNameMatch,
+  isPluralPronoun,
   normalizeName,
+  readingEditDistance,
+  toNameTokens,
+  toReadingKey,
 } from "./normalize-name";
+import { sanitizeReading } from "./sanitize-mention";
 import type {
   EntityCandidate,
   HonorificStripMode,
@@ -51,6 +61,7 @@ type MutableSpeaker = {
   speakerId: string;
   displayName?: string;
   aliases: string[];
+  readings: string[];
   sourceSpeakerIds: string[];
 };
 
@@ -61,6 +72,8 @@ type Anchor = {
   speakerId?: string;
   keys: Set<string>;
   tokens: Set<string>;
+  readingKeys: Set<string>;
+  reading: string | null;
 };
 
 type EntityBuilder = {
@@ -72,6 +85,9 @@ type EntityBuilder = {
   mentionIds: string[];
   displayCandidates: { name: string; rank: number }[];
   nameLocked: boolean;
+  reading: string | null;
+  /** 名前メンションのうち、この実体の名前か別名に一致したものの読み。 */
+  nameReadings: string[];
 };
 
 type NameWork = {
@@ -91,6 +107,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
   const resolveSpeakerSelfReference = input.options?.resolveSpeakerSelfReference ?? true;
   const emitUnresolved = input.options?.emitUnresolved ?? true;
   const compiled = compileAffixConfig(input.options?.affixConfig ?? undefined);
+  const personLabels = compilePersonLabels(input.options?.personLabels);
   const stripAffixes = honorificStrip !== "llm";
   const mentions = dedupeMentions(input.extraction.rawMentions);
   const { roster, segmentSpeaker, canonicalSpeakerId } = applySpeakerOverrides(
@@ -113,7 +130,13 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     rankOf.set(mention.mentionId, index);
   });
 
-  const anchors = buildAnchors(roster, input.knownEntities ?? [], compiled, stripAffixes);
+  const anchors = buildAnchors(
+    roster,
+    input.knownEntities ?? [],
+    compiled,
+    stripAffixes,
+    personLabels,
+  );
   const resolutions = new Map<string, MentionResolution>();
   const entities = new Map<string, EntityBuilder>();
 
@@ -135,6 +158,8 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       mentionIds: [],
       displayCandidates: [],
       nameLocked: true,
+      reading: speaker.readings[0] ?? null,
+      nameReadings: [],
     };
     entities.set(entityId, builder);
     return builder;
@@ -156,6 +181,8 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       mentionIds: [],
       displayCandidates: [],
       nameLocked: true,
+      reading: anchor.reading,
+      nameReadings: [],
     };
     entities.set(anchor.entityId, builder);
     return builder;
@@ -173,6 +200,8 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       mentionIds: [],
       displayCandidates: [],
       nameLocked: false,
+      reading: null,
+      nameReadings: [],
     };
     entities.set(entityId, builder);
     return builder;
@@ -181,6 +210,8 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
   const remember = (builder: EntityBuilder, mention: Mention, display: string, rank: number) => {
     builder.mentionIds.push(mention.mentionId);
     if (display.length > 0) builder.displayCandidates.push({ name: display, rank });
+    const reading = readingForEntityName(builder, mention, compiled);
+    if (reading) builder.nameReadings.push(reading);
   };
 
   const utteranceSpeakerId = (mention: Mention): string =>
@@ -188,6 +219,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
 
   applyManual();
   applyNames();
+  applyReferringExpressions();
   applyFirstPerson();
   applySecondPerson();
   fillUnresolved();
@@ -212,14 +244,28 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     mentionResolutions,
     rawRelations: input.extraction.rawRelations,
     emitUnresolved,
+    corefRelationTypes: compileCorefRelationTypes(input.options?.corefRelationTypes),
   });
+  const sameEntityWarning =
+    graph.sameEntityRelationIds.length === 0
+      ? undefined
+      : {
+          code: "same_entity_relation" as const,
+          windowId: "",
+          detail: `${graph.sameEntityRelationIds.length} relations joined the same entity and were dropped`,
+          count: graph.sameEntityRelationIds.length,
+          relationIds: graph.sameEntityRelationIds,
+        };
 
   return {
     entities: entityList,
     mentionResolutions,
     graph: graph.graph,
     unresolvedRelations: graph.unresolvedRelations,
-    meta: { schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION },
+    meta: {
+      schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION,
+      ...(sameEntityWarning ? { warnings: [sameEntityWarning] } : {}),
+    },
   };
 
   function applyManual() {
@@ -314,6 +360,36 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
         });
         continue;
       }
+      const readingKey = mentionReadingKey(work.mention, compiled, stripAffixes);
+      const byReading = matchReadingAnchors(anchors, readingKey, label);
+      if (byReading.exact.length === 1) {
+        const anchor = byReading.exact[0];
+        if (!anchor) continue;
+        linkAnchor(work, anchor, false);
+        const resolution = resolutions.get(work.mention.mentionId);
+        if (resolution) resolution.reason = "reading_match";
+        continue;
+      }
+      if (byReading.exact.length > 1) {
+        resolutions.set(work.mention.mentionId, {
+          entityId: null,
+          status: "ambiguous",
+          confidence: RESOLUTION_CONFIDENCE.ambiguous,
+          reason: "ambiguous_reading",
+          candidates: toCandidates(byReading.exact),
+        });
+        continue;
+      }
+      if (byReading.near.length > 0) {
+        resolutions.set(work.mention.mentionId, {
+          entityId: null,
+          status: "ambiguous",
+          confidence: RESOLUTION_CONFIDENCE.ambiguous,
+          reason: "reading_near",
+          candidates: toCandidates(byReading.near),
+        });
+        continue;
+      }
       const bucketKey = `${work.form.key}\u0000${label ?? ""}`;
       const bucket = buckets.get(bucketKey) ?? [];
       bucket.push(work);
@@ -359,6 +435,8 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
             speakerId: undefined,
             keys: new Set<string>(),
             tokens: new Set<string>(),
+            readingKeys: new Set<string>(),
+            reading: null,
           })),
         );
         for (const work of unlabeled.items) {
@@ -400,6 +478,10 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       if (classifyPronoun(mention, compiled) !== "first") continue;
       const selfId = utteranceSpeakerId(mention);
       const candidate = speakerCandidate(selfId);
+      if (isPluralPronoun(mention, "first", compiled)) {
+        resolutions.set(mention.mentionId, unresolved("plural_first_person", candidate));
+        continue;
+      }
       if (!resolveSpeakerSelfReference) {
         resolutions.set(mention.mentionId, unresolved("self_reference_disabled", candidate));
         continue;
@@ -438,6 +520,13 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
       if (resolutions.has(mention.mentionId)) continue;
       if (classifyPronoun(mention, compiled) !== "second") continue;
       const selfId = utteranceSpeakerId(mention);
+      if (isPluralPronoun(mention, "second", compiled)) {
+        resolutions.set(
+          mention.mentionId,
+          unresolved("plural_second_person", addresseeCandidates(selfId)),
+        );
+        continue;
+      }
       if (rosterList.length === 2) {
         const others = rosterList.filter((speaker) => speaker.speakerId !== selfId);
         const other = others.length === 1 ? others[0] : undefined;
@@ -621,6 +710,87 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     return undefined;
   }
 
+  function addresseeCandidates(selfId: string): EntityCandidate[] {
+    return [...roster.values()]
+      .filter((speaker) => speaker.speakerId !== selfId)
+      .sort((a, b) => compareText(a.speakerId, b.speakerId))
+      .map((speaker) => ({
+        entityId: speakerEntityId(speaker.speakerId),
+        name: speakerName(speaker),
+        label: PERSON_LABEL,
+      }));
+  }
+
+  function applyReferringExpressions() {
+    for (const mention of ranked) {
+      if (resolutions.has(mention.mentionId)) continue;
+      if (mention.kind !== "pronoun_3rd" && mention.kind !== "deixis") continue;
+      const normalized = mention.normalizedForm?.trim() ?? "";
+      const surfaceKey = normalizeName(mention.surface, compiled, { stripAffixes: false }).key;
+      const form = normalized.length > 0 ? prepare(normalized) : undefined;
+      const sameAsSurface =
+        form === undefined || form.key.length === 0 || form.key === surfaceKey;
+      const listed =
+        isListedReferringExpression(mention.surface, compiled) && sameAsSurface
+          ? true
+          : normalized.length > 0 && isListedReferringExpression(normalized, compiled);
+      if (form === undefined || sameAsSurface || listed) {
+        resolutions.set(mention.mentionId, unresolved("referring_unresolved"));
+        continue;
+      }
+      const matches = matchExisting(form.key, mentionLabel(mention));
+      if (matches.length === 1) {
+        const only = matches[0];
+        if (!only) continue;
+        const builder = ensureAnchorEntity({
+          entityId: only.entityId,
+          name: only.name,
+          label: only.label,
+          keys: new Set([form.key]),
+          tokens: new Set(form.tokens),
+          readingKeys: new Set<string>(),
+          reading: null,
+          speakerId: only.entityId.startsWith(SPEAKER_ENTITY_PREFIX)
+            ? only.entityId.slice(SPEAKER_ENTITY_PREFIX.length)
+            : undefined,
+        });
+        remember(builder, mention, form.display, rankOf.get(mention.mentionId) ?? 0);
+        resolutions.set(mention.mentionId, {
+          entityId: builder.entityId,
+          status: "resolved",
+          method: "exact",
+          confidence: RESOLUTION_CONFIDENCE.exact,
+          reason: "existing_entity",
+        });
+        continue;
+      }
+      resolutions.set(
+        mention.mentionId,
+        unresolved("referring_unresolved", matches.length > 1 ? matches : undefined),
+      );
+    }
+  }
+
+  function matchExisting(key: string, label: string | undefined): EntityCandidate[] {
+    const found = new Map<string, EntityCandidate>();
+    for (const anchor of anchors) {
+      if (!anchor.keys.has(key) || !labelCompatible(label, anchor.label)) continue;
+      found.set(anchor.entityId, { entityId: anchor.entityId, name: anchor.name, label: anchor.label });
+    }
+    for (const builder of entities.values()) {
+      if (found.has(builder.entityId) || !labelCompatible(label, builder.label)) continue;
+      const fromId = nameKeyFromEntityId(builder.entityId);
+      const fromName = builder.name.length > 0 ? prepare(builder.name).key : "";
+      if (fromId !== key && fromName !== key) continue;
+      found.set(builder.entityId, {
+        entityId: builder.entityId,
+        name: builder.name.length > 0 ? builder.name : key,
+        label: builder.label,
+      });
+    }
+    return [...found.values()].sort((a, b) => compareText(a.entityId, b.entityId));
+  }
+
   function speakerCandidate(speakerId: string): EntityCandidate[] | undefined {
     const speaker = roster.get(speakerId);
     if (!speaker) return undefined;
@@ -664,10 +834,20 @@ function unresolved(reason: string, candidates?: EntityCandidate[]): MentionReso
 }
 
 function isNameTarget(mention: Mention, compiled: CompiledAffixConfig): boolean {
+  if (mention.kind === "pronoun_3rd" || mention.kind === "deixis") return false;
   const pronoun = classifyPronoun(mention, compiled);
   if (pronoun === "first" || pronoun === "second") return false;
   if (mention.kind === "name") return true;
   return mention.normalizedForm !== undefined && mention.normalizedForm.trim() !== "";
+}
+
+function nameKeyFromEntityId(entityId: string): string | null {
+  const prefix = "entity:name:";
+  if (!entityId.startsWith(prefix)) return null;
+  const rest = entityId.slice(prefix.length);
+  const separator = rest.indexOf(":");
+  if (separator < 0) return null;
+  return rest.slice(separator + 1);
 }
 
 function mentionLabel(mention: Mention): string | undefined {
@@ -723,22 +903,27 @@ function buildAnchors(
   knownEntities: readonly KnownEntity[],
   compiled: CompiledAffixConfig,
   stripAffixes: boolean,
+  personLabels: ReadonlySet<string>,
 ): Anchor[] {
   const anchors: Anchor[] = [];
   const speakers = [...roster.values()].sort((a, b) => compareText(a.speakerId, b.speakerId));
   for (const speaker of speakers) {
     const keys = new Set<string>();
     const tokens = new Set<string>();
+    const readingKeys = new Set<string>();
     const names = [speaker.displayName, ...speaker.aliases].filter(
       (name): name is string => name !== undefined && name.trim().length > 0,
     );
     let display = speaker.displayName;
     for (const name of names) {
+      addMatchForms(keys, tokens, name, compiled, stripAffixes);
+      addReadingKey(readingKeys, name, compiled, stripAffixes);
       const form = normalizeName(name, compiled, { stripAffixes });
-      if (form.key.length === 0) continue;
-      keys.add(form.key);
-      for (const token of form.tokens) tokens.add(token);
       if (!display && form.display.length > 0) display = form.display;
+    }
+    for (const reading of speaker.readings) {
+      addMatchForms(keys, tokens, reading, compiled, stripAffixes);
+      addReadingKey(readingKeys, reading, compiled, stripAffixes);
     }
     anchors.push({
       entityId: speakerEntityId(speaker.speakerId),
@@ -747,20 +932,120 @@ function buildAnchors(
       speakerId: speaker.speakerId,
       keys,
       tokens,
+      readingKeys,
+      reading: speaker.readings[0] ?? null,
     });
   }
+  const keysBySpeaker = new Map(anchors.map((anchor) => [anchor.speakerId, anchor.keys]));
+  const readingsBySpeaker = new Map(anchors.map((anchor) => [anchor.speakerId, anchor.readingKeys]));
   for (const known of knownEntities) {
     const form = normalizeName(known.name, compiled, { stripAffixes });
     if (form.key.length === 0) continue;
+    const keys = new Set<string>();
+    const tokens = new Set<string>();
+    const readingKeys = new Set<string>();
+    addMatchForms(keys, tokens, known.name, compiled, stripAffixes);
+    addReadingKey(readingKeys, known.name, compiled, stripAffixes);
+    if (known.reading) {
+      addMatchForms(keys, tokens, known.reading, compiled, stripAffixes);
+      addReadingKey(readingKeys, known.reading, compiled, stripAffixes);
+    }
+    if (isPersonLabel(known.label, personLabels)) {
+      const matches = speakers.filter((speaker) => {
+        const speakerKeys = keysBySpeaker.get(speaker.speakerId);
+        const speakerReadings = readingsBySpeaker.get(speaker.speakerId);
+        if (speakerKeys) {
+          for (const key of keys) {
+            if (speakerKeys.has(key)) return true;
+          }
+        }
+        if (speakerReadings) {
+          for (const key of readingKeys) {
+            if (speakerReadings.has(key)) return true;
+          }
+        }
+        return false;
+      });
+      if (matches.length === 1) continue;
+    }
     anchors.push({
       entityId: knownEntityId(known.label, form.key),
       name: form.display.length > 0 ? form.display : known.name,
       label: known.label,
-      keys: new Set([form.key]),
-      tokens: new Set(form.tokens),
+      keys,
+      tokens,
+      readingKeys,
+      reading: known.reading ?? null,
     });
   }
   return anchors;
+}
+
+function addReadingKey(
+  keys: Set<string>,
+  raw: string,
+  compiled: CompiledAffixConfig,
+  stripAffixes: boolean,
+): void {
+  const key = toReadingKey(raw, compiled, { stripAffixes });
+  if (key.length < 2 || !isHiraganaKey(key)) return;
+  keys.add(key);
+}
+
+const NEAR_READING_DISTANCE = 1;
+const NEAR_READING_MIN_LENGTH = 3;
+
+function mentionReadingKey(
+  mention: Mention,
+  compiled: CompiledAffixConfig,
+  stripAffixes: boolean,
+): string | null {
+  if (mention.reading) {
+    const key = toReadingKey(mention.reading, compiled, { stripAffixes });
+    if (key.length >= 2 && isHiraganaKey(key)) return key;
+  }
+  const trimmed = mention.normalizedForm?.trim();
+  const source = trimmed !== undefined && trimmed.length > 0 ? trimmed : mention.surface;
+  const key = toReadingKey(source, compiled, { stripAffixes });
+  if (key.length >= 2 && isHiraganaKey(key)) return key;
+  return null;
+}
+
+function matchReadingAnchors(
+  anchors: readonly Anchor[],
+  readingKey: string | null,
+  label: string | undefined,
+): { exact: Anchor[]; near: Anchor[] } {
+  if (!readingKey) return { exact: [], near: [] };
+  const exact = dedupeAnchors(
+    anchors.filter((anchor) => anchor.readingKeys.has(readingKey) && labelCompatible(label, anchor.label)),
+  );
+  if (exact.length > 0) return { exact, near: [] };
+  if (readingKey.length < NEAR_READING_MIN_LENGTH) return { exact: [], near: [] };
+  const near = dedupeAnchors(
+    anchors.filter((anchor) => {
+      if (!labelCompatible(label, anchor.label)) return false;
+      for (const key of anchor.readingKeys) {
+        if (key.length < NEAR_READING_MIN_LENGTH || key === readingKey) continue;
+        if (readingEditDistance(readingKey, key) <= NEAR_READING_DISTANCE) return true;
+      }
+      return false;
+    }),
+  );
+  return { exact: [], near };
+}
+
+function addMatchForms(
+  keys: Set<string>,
+  tokens: Set<string>,
+  raw: string,
+  compiled: CompiledAffixConfig,
+  stripAffixes: boolean,
+): void {
+  const form = normalizeName(raw, compiled, { stripAffixes });
+  if (form.key.length === 0) return;
+  keys.add(form.key);
+  for (const token of form.tokens) tokens.add(token);
 }
 
 function sealName(builder: EntityBuilder) {
@@ -808,7 +1093,44 @@ function finalizeEntity(builder: EntityBuilder, rankOf: ReadonlyMap<string, numb
     aliases: [...aliases].sort(compareText),
     speakerIds: orderSpeakerIds(builder.speakerIds),
     mentionIds,
+    reading: builder.reading ?? consensusReading(builder.nameReadings),
   };
+}
+
+function readingForEntityName(
+  builder: EntityBuilder,
+  mention: Mention,
+  compiled: CompiledAffixConfig,
+): string | null {
+  if (mention.kind !== "name") return null;
+  const reading = sanitizeReading(mention.reading);
+  if (!reading) return null;
+  const mentionKeys = nameKeysOf([mention.surface, mention.normalizedForm ?? ""], compiled);
+  if (mentionKeys.length === 0) return null;
+  const labels = [builder.name, ...builder.aliases];
+  if (!builder.nameLocked && labels.every((label) => label.trim().length === 0)) return reading;
+  const entityKeys = new Set(nameKeysOf(labels, compiled));
+  const entityTokens = new Set(
+    labels.flatMap((label) => toNameTokens(normalizeName(label, compiled).display)),
+  );
+  const matches = mentionKeys.some((key) => entityKeys.has(key) || entityTokens.has(key));
+  return matches ? reading : null;
+}
+
+function nameKeysOf(values: readonly string[], compiled: CompiledAffixConfig): string[] {
+  return values
+    .map((value) => normalizeName(value, compiled).key)
+    .filter((key) => key.length >= 2);
+}
+
+function consensusReading(readings: readonly string[]): string | null {
+  const folded = new Map<string, string>();
+  for (const reading of readings) {
+    const key = toReadingKey(reading);
+    if (key.length >= 2 && isHiraganaKey(key)) folded.set(key, reading);
+  }
+  if (folded.size !== 1) return null;
+  return [...folded.values()][0] ?? null;
 }
 
 function orderSpeakerIds(ids: readonly string[]): string[] {
@@ -858,6 +1180,7 @@ function applySpeakerOverrides(
       speakerId: speaker.speakerId,
       displayName: cleanName(speaker.displayName),
       aliases: uniqueStrings(speaker.aliases ?? []),
+      readings: uniqueStrings(speaker.reading ? [speaker.reading] : []),
       sourceSpeakerIds: [speaker.speakerId],
     });
   }
@@ -893,6 +1216,7 @@ function applySpeakerOverrides(
           speakerId: part.speakerId,
           displayName: cleanName(part.displayName),
           aliases: uniqueStrings(part.aliases ?? []),
+          readings: [],
           sourceSpeakerIds: [part.speakerId],
         });
       } else {
@@ -940,6 +1264,7 @@ function applySpeakerOverrides(
         ...(from.displayName ? [from.displayName] : []),
         ...from.aliases,
       ]);
+      into.readings = uniqueStrings([...into.readings, ...from.readings]);
       into.sourceSpeakerIds = uniqueStrings([
         into.speakerId,
         ...into.sourceSpeakerIds,

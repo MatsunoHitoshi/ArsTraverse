@@ -33,6 +33,42 @@ const PHASE2_MODEL = process.env.KG_PHASE2_MODEL ?? "gpt-5.4-nano";
 const PHASE1_REASONING_EFFORT = process.env.KG_PHASE1_REASONING_EFFORT ?? "low";
 const PHASE2_REASONING_EFFORT = process.env.KG_PHASE2_REASONING_EFFORT ?? "low";
 const FALLBACK_RELATIONSHIP_TYPE = "RELATED_TO";
+/** 重ね合わせが有効なときだけ関係プロパティに載せる。通常の文書抽出では渡さない。 */
+export const UTTERANCE_RELATION_PROPERTIES = ["segmentId", "quote"] as const;
+
+const UTTERANCE_EVIDENCE_PROMPT = `## Utterance position
+Some lines start with a marker of the form [seg:<id>]. The marker is not part of the text.
+For every relationship, set properties segmentId and quote.
+segmentId is the id inside the marker of the line that states the relationship.
+quote is a verbatim substring of that line and must not include the marker.
+Never put a marker in a node id or a node name.
+If you cannot tell which line states the relationship, omit segmentId and quote.`;
+
+/**
+ * 通常の文書抽出と同じプロンプト。utteranceEvidence が true のときだけ位置の指示を足す。
+ */
+export function resolveExtractorPrompt(options: {
+  mappingPrompt?: string;
+  additionalPrompt?: string;
+  contextualInfo?: string;
+  utteranceEvidence?: boolean;
+}): string {
+  const extra = options.utteranceEvidence ? UTTERANCE_EVIDENCE_PROMPT : undefined;
+  const additionalPrompt = [options.additionalPrompt, extra].filter((part) => part && part.length > 0).join("\n");
+  return buildSystemPrompt({
+    mappingPrompt: options.mappingPrompt,
+    additionalPrompt: additionalPrompt.length > 0 ? additionalPrompt : undefined,
+    contextualInfo: options.contextualInfo,
+  });
+}
+
+/** 未指定なら関係プロパティをスキーマに足さない。従来の LLMGraphTransformer と同じ。 */
+export function resolveTransformerFields(utteranceEvidence?: boolean): {
+  relationshipProperties?: string[];
+} {
+  if (!utteranceEvidence) return {};
+  return { relationshipProperties: [...UTTERANCE_RELATION_PROPERTIES] };
+}
 const EMPTY_GRAPH: NodesAndRelationships = { nodes: [], relationships: [] };
 
 /** reasoning 系(GPT-5 / o シリーズ)は temperature 固定(=1)かつ reasoning_effort を受け付ける。 */
@@ -159,9 +195,10 @@ export class IterativeGraphExtractorCore {
     console.log("--- Starting Phase 1: Initial Discovery ---");
 
     const mappingPrompt = buildMappingPrompt(customMappingRules);
-    const systemPrompt = buildSystemPrompt({
+    const systemPrompt = resolveExtractorPrompt({
       mappingPrompt,
       additionalPrompt,
+      utteranceEvidence: options.utteranceEvidence,
     });
 
     const customPrompt = ChatPromptTemplate.fromMessages([
@@ -178,15 +215,28 @@ export class IterativeGraphExtractorCore {
       allowedRelationships: schema?.allowedRelationships,
       prompt: customPrompt,
       fallbackRelationshipType: FALLBACK_RELATIONSHIP_TYPE,
+      ...resolveTransformerFields(options.utteranceEvidence),
     });
 
     const graphDocuments: GraphDocument[] = [];
-    for (const document of documents) {
+    const phaseStarted = Date.now();
+    const convertChunk = async (document: Document): Promise<GraphDocument[]> => {
       try {
-        const docs = await transformer.convertToGraphDocuments([document]);
-        graphDocuments.push(...docs);
+        return await transformer.convertToGraphDocuments([document]);
       } catch (error) {
         console.error("[KG Phase1] chunk extraction failed:", error);
+        return [];
+      }
+    };
+    if (options.utteranceEvidence) {
+      const batches = await mapPool(documents, OVERLAY_PHASE1_CONCURRENCY, convertChunk);
+      for (const docs of batches) graphDocuments.push(...docs);
+      console.log(
+        `[transcript-coref] plain text phase1: chunks=${documents.length} concurrency=${OVERLAY_PHASE1_CONCURRENCY} elapsedMs=${Date.now() - phaseStarted}`,
+      );
+    } else {
+      for (const document of documents) {
+        graphDocuments.push(...(await convertChunk(document)));
       }
     }
     return this.convertToFrontendFormat(graphDocuments);
@@ -199,6 +249,7 @@ export class IterativeGraphExtractorCore {
   ): Promise<NodesAndRelationships> {
     console.log("--- Starting Phase 2: Contextual Refinement ---");
 
+    const phaseStarted = Date.now();
     const chunkResults = await Promise.all(
       documents.map((document) => {
         const localContext = buildLocalContextFromNodes(
@@ -208,6 +259,11 @@ export class IterativeGraphExtractorCore {
         return this.extractPhase2ForDocument(document, localContext, options);
       }),
     );
+    if (options.utteranceEvidence) {
+      console.log(
+        `[transcript-coref] plain text phase2: chunks=${documents.length} elapsedMs=${Date.now() - phaseStarted}`,
+      );
+    }
 
     let merged: NodesAndRelationships = { nodes: [], relationships: [] };
     for (const chunkResult of chunkResults) {
@@ -235,10 +291,11 @@ Maximize correct relationship coverage.`
       : `Re-read the text and extract ALL relationships among the entities mentioned.
 Maximize correct relationship coverage; duplicates are de-duplicated later.`;
 
-    const systemPrompt = buildSystemPrompt({
+    const systemPrompt = resolveExtractorPrompt({
       mappingPrompt,
       additionalPrompt,
       contextualInfo: fullContext,
+      utteranceEvidence: options.utteranceEvidence,
     });
 
     const customPrompt = ChatPromptTemplate.fromMessages([
@@ -255,6 +312,7 @@ Maximize correct relationship coverage; duplicates are de-duplicated later.`;
       allowedRelationships: schema?.allowedRelationships,
       prompt: customPrompt,
       fallbackRelationshipType: FALLBACK_RELATIONSHIP_TYPE,
+      ...resolveTransformerFields(options.utteranceEvidence),
     });
 
     try {
@@ -389,4 +447,28 @@ Maximize correct relationship coverage; duplicates are de-duplicated later.`;
       relationships: finalRelationships,
     };
   }
+}
+
+/** overlay の Phase 1 だけ。既存経路の直列ループは変えない。窓抽出の上限と同じ 4。 */
+const OVERLAY_PHASE1_CONCURRENCY = 4;
+
+async function mapPool<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      const item = items[index];
+      if (item === undefined) continue;
+      results[index] = await fn(item);
+    }
+  };
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return results;
 }

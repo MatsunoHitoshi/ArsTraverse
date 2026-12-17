@@ -3,6 +3,7 @@ import type {
   NodeTypeForFrontend,
   RelationshipTypeForFrontend,
 } from "@/app/const/types";
+import { compileCorefRelationTypes, isCorefRelationType } from "./affix-config";
 import type {
   MentionResolution,
   RawRelation,
@@ -15,9 +16,11 @@ export function buildTranscriptGraph(args: {
   mentionResolutions: Readonly<Record<string, MentionResolution>>;
   rawRelations: readonly RawRelation[];
   emitUnresolved?: boolean;
+  corefRelationTypes?: ReadonlySet<string>;
 }): {
   graph: GraphDocumentForFrontend;
   unresolvedRelations: UnresolvedRelation[];
+  sameEntityRelationIds: string[];
 } {
   const emitUnresolved = args.emitUnresolved ?? true;
   const nodes: NodeTypeForFrontend[] = args.entities.map((entity) => ({
@@ -34,12 +37,20 @@ export function buildTranscriptGraph(args: {
 
   const relationships: RelationshipTypeForFrontend[] = [];
   const unresolvedRelations: UnresolvedRelation[] = [];
+  const sameEntityRelationIds: string[] = [];
   const seenIds = new Map<string, number>();
+  const corefTypes = args.corefRelationTypes ?? compileCorefRelationTypes();
 
   for (const entry of ordered) {
     const relation = entry.relation;
     const sourceId = resolvedEndpoint(args.mentionResolutions, relation.sourceMentionId);
     const targetId = resolvedEndpoint(args.mentionResolutions, relation.targetMentionId);
+    if (sourceId !== null && targetId !== null && sourceId === targetId) {
+      if (!isCorefRelationType(relation.type, corefTypes)) {
+        sameEntityRelationIds.push(relation.relationId);
+      }
+      continue;
+    }
     if (sourceId !== null && targetId !== null) {
       relationships.push({
         id: relationshipId(relation.relationId, seenIds),
@@ -64,6 +75,7 @@ export function buildTranscriptGraph(args: {
   return {
     graph: { nodes, relationships },
     unresolvedRelations,
+    sameEntityRelationIds,
   };
 }
 
@@ -77,6 +89,7 @@ function entityProperties(entity: ResolvedEntity): Record<string, string> {
   if (entity.aliases.length > 0) {
     properties.aliases = JSON.stringify(entity.aliases);
   }
+  if (entity.reading) properties.reading = entity.reading;
   return properties;
 }
 
