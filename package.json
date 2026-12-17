@@ -85,7 +85,7 @@
     "openai": "^4.62.1",
     "pdf-parse": "^1.1.1",
     "pdfjs-dist": "^5.4.296",
-    "puppeteer": "^23.11.1",
+    "puppeteer": "^25.19.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "react-hook-form": "^7.53.0",
@@ -128,7 +128,7 @@
     "ts-node": "^10.9.2",
     "tsx": "^4.22.2",
     "typescript": "^5.4.2",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "ct3aMetadata": {
     "initVersion": "7.35.0"
@@ -148,7 +148,6 @@
     "axios": "1.20.0",
     "postcss": "^8.5.31",
     "semver": "^7.8.6",
-    "vite": "^7.3.8",
     "next-auth": {
       "preact": "10.11.3"
     },
@@ -157,6 +156,15 @@
     },
     "googleapis-common": {
       "uuid": "11.1.1"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.8"
+    },
+    "sucrase": {
+      "glob": {
+        ".": "^14.0.6",
+        "minimatch": "^11.0.8"
+      }
     }
   }
 }
