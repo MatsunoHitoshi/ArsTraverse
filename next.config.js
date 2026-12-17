@@ -38,7 +38,15 @@ const config = {
     "pdfjs-dist",
     "tesseract.js",
     "mupdf",
+    // kuromojin loads dict/kuromojin.dict with path.join(__dirname, ..).
+    // Leaving the package unbundled keeps that file on disk for the server runtime.
+    "kuromojin",
   ],
+  outputFileTracingIncludes: {
+    "/api/trpc/[trpc]": ["./node_modules/kuromojin/dict/**"],
+    "/api/mcp": ["./node_modules/kuromojin/dict/**"],
+    "/api/cron/kg-extraction": ["./node_modules/kuromojin/dict/**"],
+  },
   outputFileTracingRoot: path.join(__dirname),
   outputFileTracingExcludes: {
     "/api/cron/kg-extraction": [

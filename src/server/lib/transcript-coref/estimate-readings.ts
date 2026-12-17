@@ -1,12 +1,13 @@
 import { ChatOpenAI } from "@langchain/openai";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { z } from "zod";
+import {
+  resolveDictionaryReadings,
+  type DictionaryReadingDecision,
+} from "./dictionary-reading";
 import { MAX_WINDOW_CONCURRENCY } from "./extract-mentions";
 import { sanitizeReading } from "./sanitize-mention";
-import {
-  defaultTranscriptCorefModel,
-  defaultTranscriptCorefReasoningEffort,
-} from "./transcript-model";
+import { defaultReadingModel, defaultReadingReasoningEffort } from "./transcript-model";
 
 const ReadingBatchSchema = z.object({
   readings: z.array(
@@ -32,12 +33,71 @@ export type ReadingEstimationResult = {
   failedNames: string[];
 };
 
+export type ReadingTokenUsage = {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+};
+
 export type ReadingBatchCaller = (
   names: readonly string[],
 ) => Promise<readonly { name: string; reading: string | null }[]>;
 
+export type EstimatePersonNameReadingsOptions = {
+  model?: string;
+  signal?: AbortSignal;
+  callModel?: ReadingBatchCaller;
+  batchSize?: number;
+  concurrency?: number;
+  /** 既定 false。姓トークンを辞書確定に含める。 */
+  acceptPersonSurname?: boolean;
+  /** 既定 false。人名トークンも辞書確定に含める。検証用。 */
+  acceptPersonName?: boolean;
+  /** 辞書段の判定。LLM に進む前に一度だけ呼ばれる。 */
+  onDictionary?: (decisions: readonly DictionaryReadingDecision[]) => void;
+  /** 既定の LLM 呼び出しが返したトークン数。注入した callModel では呼ばない。 */
+  onUsage?: (usage: ReadingTokenUsage) => void;
+};
+
 function isReasoningModel(model: string): boolean {
   return /^(gpt-5|o\d)/i.test(model);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function usageFromRaw(raw: unknown): ReadingTokenUsage | null {
+  if (!isRecord(raw)) return null;
+  if (isRecord(raw.usage_metadata)) {
+    const promptTokens = finiteNumber(raw.usage_metadata.input_tokens);
+    const completionTokens = finiteNumber(raw.usage_metadata.output_tokens);
+    if (promptTokens !== null || completionTokens !== null) {
+      const prompt = promptTokens ?? 0;
+      const completion = completionTokens ?? 0;
+      return {
+        promptTokens: prompt,
+        completionTokens: completion,
+        totalTokens: finiteNumber(raw.usage_metadata.total_tokens) ?? prompt + completion,
+      };
+    }
+  }
+  if (!isRecord(raw.response_metadata) || !isRecord(raw.response_metadata.tokenUsage)) return null;
+  const tokenUsage = raw.response_metadata.tokenUsage;
+  const promptTokens = finiteNumber(tokenUsage.promptTokens);
+  const completionTokens = finiteNumber(tokenUsage.completionTokens);
+  if (promptTokens === null && completionTokens === null) return null;
+  const prompt = promptTokens ?? 0;
+  const completion = completionTokens ?? 0;
+  return {
+    promptTokens: prompt,
+    completionTokens: completion,
+    totalTokens: finiteNumber(tokenUsage.totalTokens) ?? prompt + completion,
+  };
 }
 
 function batchesOf(names: readonly string[], size: number): string[][] {
@@ -75,64 +135,98 @@ function abortError(): Error {
   return error;
 }
 
+function unresolvedDecision(name: string): DictionaryReadingDecision {
+  return { name, status: "unresolved", reading: null, reason: "unknown" };
+}
+
 /**
- * 人物名の読みを、名前 40 件ずつの構造化出力で推定する。
- * 並列数は窓抽出と同じ 4。成功したバッチは失敗があっても残す。
- * 再計算では呼ばない。結果は sourceGraph の properties.reading に残す。
+ * 人物名の読みを、辞書段のあと名前 40 件ずつの構造化出力で推定する。
+ * 辞書で全部決まったときは LLM を呼ばない。並列数は窓抽出と同じ 4。
+ * 成功したバッチは失敗があっても残す。再計算では呼ばない。
+ * 結果は sourceGraph の properties.reading に残す。
  */
 export async function estimatePersonNameReadings(
   names: readonly string[],
-  options?: {
-    model?: string;
-    signal?: AbortSignal;
-    callModel?: ReadingBatchCaller;
-    batchSize?: number;
-    concurrency?: number;
-  },
+  options?: EstimatePersonNameReadingsOptions,
 ): Promise<ReadingEstimationResult> {
   const unique = [...new Set(names.map((name) => name.trim()).filter((name) => name.length > 0))];
   if (unique.length === 0) return { readings: {}, failedNames: [] };
   if (options?.signal?.aborted) throw abortError();
   const started = Date.now();
-  const batchSize = options?.batchSize ?? READING_BATCH_SIZE;
-  const concurrency = Math.min(options?.concurrency ?? MAX_WINDOW_CONCURRENCY, MAX_WINDOW_CONCURRENCY);
-  const callModel =
-    options?.callModel ??
-    defaultCaller(options?.model ?? defaultTranscriptCorefModel(), options?.signal);
-  const groups = batchesOf(unique, Math.max(1, batchSize));
-  const readings: Record<string, string | null> = {};
-  const failedNames: string[] = [];
-  const settled = await mapPool(groups, concurrency, async (group) => {
+  let decisions: DictionaryReadingDecision[];
+  try {
+    decisions = await resolveDictionaryReadings(unique, {
+      acceptPersonSurname: options?.acceptPersonSurname,
+      acceptPersonName: options?.acceptPersonName,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
     if (options?.signal?.aborted) throw abortError();
-    try {
-      const parsed = await callModel(group);
-      return { group, parsed, failed: false as const };
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") throw error;
-      if (options?.signal?.aborted) throw abortError();
-      return { group, parsed: [], failed: true as const };
-    }
-  });
-  for (const batch of settled) {
-    if (batch.failed) {
-      failedNames.push(...batch.group);
+    const message = error instanceof Error ? error.message : String(error);
+    console.log(
+      `[transcript-coref] dictionary reading failed; sending all names to the model: ${message}`,
+    );
+    decisions = unique.map((name) => unresolvedDecision(name));
+  }
+  options?.onDictionary?.(decisions);
+  if (options?.signal?.aborted) throw abortError();
+
+  const readings: Record<string, string | null> = {};
+  const pending: string[] = [];
+  for (const decision of decisions) {
+    if (decision.status === "resolved" && decision.reading) {
+      readings[decision.name] = decision.reading;
       continue;
     }
-    const accepted = new Set(batch.group);
-    for (const name of batch.group) readings[name] = null;
-    for (const item of batch.parsed) {
-      if (!accepted.has(item.name)) continue;
-      readings[item.name] = sanitizeReading(item.reading);
+    pending.push(decision.name);
+  }
+  const failedNames: string[] = [];
+  const batchSize = options?.batchSize ?? READING_BATCH_SIZE;
+  const groups = pending.length > 0 ? batchesOf(pending, Math.max(1, batchSize)) : [];
+  if (groups.length > 0) {
+    const concurrency = Math.min(
+      options?.concurrency ?? MAX_WINDOW_CONCURRENCY,
+      MAX_WINDOW_CONCURRENCY,
+    );
+    const callModel =
+      options?.callModel ??
+      defaultCaller(options?.model ?? defaultReadingModel(), options?.signal, options?.onUsage);
+    const settled = await mapPool(groups, concurrency, async (group) => {
+      if (options?.signal?.aborted) throw abortError();
+      try {
+        const parsed = await callModel(group);
+        return { group, parsed, failed: false as const };
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        if (options?.signal?.aborted) throw abortError();
+        return { group, parsed: [], failed: true as const };
+      }
+    });
+    for (const batch of settled) {
+      if (batch.failed) {
+        failedNames.push(...batch.group);
+        continue;
+      }
+      const accepted = new Set(batch.group);
+      for (const name of batch.group) readings[name] = null;
+      for (const item of batch.parsed) {
+        if (!accepted.has(item.name)) continue;
+        readings[item.name] = sanitizeReading(item.reading);
+      }
     }
   }
   console.log(
-    `[transcript-coref] reading estimation: names=${unique.length} batches=${groups.length} elapsedMs=${Date.now() - started} failed=${failedNames.length}`,
+    `[transcript-coref] reading estimation: names=${unique.length} stage1=${unique.length - pending.length} llmNames=${pending.length} batches=${groups.length} elapsedMs=${Date.now() - started} failed=${failedNames.length}`,
   );
   return { readings, failedNames };
 }
 
-function defaultCaller(model: string, signal?: AbortSignal): ReadingBatchCaller {
-  const effort = defaultTranscriptCorefReasoningEffort().trim();
+function defaultCaller(
+  model: string,
+  signal: AbortSignal | undefined,
+  onUsage: ((usage: ReadingTokenUsage) => void) | undefined,
+): ReadingBatchCaller {
+  const effort = defaultReadingReasoningEffort().trim();
   const chat = isReasoningModel(model)
     ? new ChatOpenAI({
         model,
@@ -144,12 +238,18 @@ function defaultCaller(model: string, signal?: AbortSignal): ReadingBatchCaller 
   const structured = chat.withStructuredOutput(ReadingBatchSchema, {
     name: "person_name_readings",
     strict: true,
+    includeRaw: true,
   });
   return async (names) => {
-    const raw: unknown = await structured.invoke(
+    const result: unknown = await structured.invoke(
       [new SystemMessage(SYSTEM), new HumanMessage(JSON.stringify({ names }))],
       { signal },
     );
-    return ReadingBatchSchema.parse(raw).readings;
+    if (!isRecord(result) || !("parsed" in result)) {
+      throw new Error("Reading model returned an unexpected payload");
+    }
+    const usage = usageFromRaw(result.raw);
+    if (usage && onUsage) onUsage(usage);
+    return ReadingBatchSchema.parse(result.parsed).readings;
   };
 }
