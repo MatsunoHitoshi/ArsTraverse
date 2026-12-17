@@ -12,7 +12,8 @@
  *   こちらは本番と同じ人物相当のノードだけを取る。
  *
  * 敬称は推定の前に外す。辞書が 1 トークンで持つ複合語の読みはそのトークンを使う。
- * 漢字形態素が連続して割れた複合語は連結せず LLM に回す。
+ * LLM に回す複合語は、固有名詞系で、連続する漢字形態素の境界が連濁しうるものだけ。
+ * 一般名詞句は辞書の読みを使う。LLM が空や不正な読みを返したときは辞書候補に戻す。
  * --dict-only は LLM を呼ばない。それ以外は辞書で決まらなかった名前だけを
  * KG_READING_MODEL（既定 gpt-5.4-nano）へ送る。敬称を外した本体を送る。
  * 費用は gpt-5.4-nano の公開標準料金（入力 0.20 USD、出力 1.25 USD / 100万トークン）で見積もる。
@@ -219,9 +220,12 @@ async function main(): Promise<void> {
   const parsed: unknown = JSON.parse(raw);
   const items = parseReadingEvalInput(parsed);
   const names = items.map((item) => item.name);
+  const labels: Record<string, string | null> = {};
+  for (const item of items) labels[item.name] = item.label;
   const dictionaryOptions = {
     acceptPersonSurname: cli.acceptPersonSurname,
     acceptPersonName: cli.acceptPersonName,
+    labels,
   };
   console.log(`input: ${cli.inputPath}`);
   console.log(`names: ${names.length}`);

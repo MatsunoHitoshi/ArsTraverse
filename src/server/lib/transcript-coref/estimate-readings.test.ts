@@ -134,6 +134,60 @@ describe("estimatePersonNameReadings", () => {
     });
   });
 
+  it("keeps a dictionary candidate when the model returns an empty reading", async () => {
+    const tokenize = () => [
+      {
+        word_type: "KNOWN",
+        surface_form: "花",
+        pos_detail_1: "一般",
+        pos_detail_2: "*",
+        pos_detail_3: "*",
+        reading: "ハナ",
+      },
+      {
+        word_type: "KNOWN",
+        surface_form: "火",
+        pos_detail_1: "一般",
+        pos_detail_2: "*",
+        pos_detail_3: "*",
+        reading: "ヒ",
+      },
+    ];
+    const empty = await estimatePersonNameReadings(["花火"], {
+      labels: { 花火: "Place" },
+      tokenize,
+      callModel: async (names) => names.map((name) => ({ name, reading: "" })),
+    });
+    expect(empty.readings).toEqual({ 花火: "はなひ" });
+    expect(empty.failedNames).toEqual([]);
+
+    const invalid = await estimatePersonNameReadings(["花火"], {
+      labels: { 花火: "Person" },
+      tokenize,
+      callModel: async (names) => names.map((name) => ({ name, reading: "???" })),
+    });
+    expect(invalid.readings).toEqual({ 花火: "はなひ" });
+
+    const chosen = await estimatePersonNameReadings(["花火"], {
+      labels: { 花火: "Organization" },
+      tokenize,
+      callModel: async (names) => names.map((name) => ({ name, reading: "はなび" })),
+    });
+    expect(chosen.readings).toEqual({ 花火: "はなび" });
+
+    let calls = 0;
+    const concept = await estimatePersonNameReadings(["花火"], {
+      labels: { 花火: "Concept" },
+      tokenize,
+      callModel: async () => {
+        calls += 1;
+        return [];
+      },
+    });
+    expect(calls).toBe(0);
+    expect(concept.readings).toEqual({ 花火: "はなひ" });
+  });
+
   it("keeps stage 1 readings when the model batch fails", async () => {
     const result = await estimatePersonNameReadings(["大学", "山田"], {
       batchSize: 1,

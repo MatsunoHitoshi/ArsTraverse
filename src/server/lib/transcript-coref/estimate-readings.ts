@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   resolveDictionaryReadings,
   type DictionaryReadingDecision,
+  type DictionaryReadingOptions,
 } from "./dictionary-reading";
 import { MAX_WINDOW_CONCURRENCY } from "./extract-mentions";
 import { stripReadingHonorific } from "./reading-honorifics";
@@ -58,6 +59,10 @@ export type EstimatePersonNameReadingsOptions = {
   onDictionary?: (decisions: readonly DictionaryReadingDecision[]) => void;
   /** 既定の LLM 呼び出しが返したトークン数。注入した callModel では呼ばない。 */
   onUsage?: (usage: ReadingTokenUsage) => void;
+  /** 名前ごとのラベル。固有名詞系の複合語だけを LLM に回す判定に使う。 */
+  labels?: DictionaryReadingOptions["labels"];
+  /** テスト用。渡したときは kuromojin をロードしない。 */
+  tokenize?: DictionaryReadingOptions["tokenize"];
 };
 
 function isReasoningModel(model: string): boolean {
@@ -164,6 +169,8 @@ export async function estimatePersonNameReadings(
     decisions = await resolveDictionaryReadings(unique, {
       acceptPersonSurname: options?.acceptPersonSurname,
       acceptPersonName: options?.acceptPersonName,
+      labels: options?.labels,
+      tokenize: options?.tokenize,
     });
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw error;
@@ -178,12 +185,14 @@ export async function estimatePersonNameReadings(
   if (options?.signal?.aborted) throw abortError();
 
   const readings: Record<string, string | null> = {};
+  const dictionaryCandidate = new Map<string, string>();
   const pending: string[] = [];
   for (const decision of decisions) {
     if (decision.status === "resolved" && decision.reading) {
       readings[decision.name] = decision.reading;
       continue;
     }
+    if (decision.reading) dictionaryCandidate.set(decision.name, decision.reading);
     pending.push(decision.name);
   }
   const originalsByStem = new Map<string, string[]>();
@@ -222,16 +231,28 @@ export async function estimatePersonNameReadings(
     });
     for (const batch of settled) {
       if (batch.failed) {
-        for (const stem of batch.group) failedNames.push(...(originalsByStem.get(stem) ?? [stem]));
+        for (const stem of batch.group) {
+          for (const name of originalsByStem.get(stem) ?? [stem]) {
+            const candidate = dictionaryCandidate.get(name);
+            if (candidate) {
+              readings[name] = candidate;
+              continue;
+            }
+            failedNames.push(name);
+          }
+        }
         continue;
       }
       const accepted = new Set(batch.group);
       for (const stem of batch.group) {
-        for (const name of originalsByStem.get(stem) ?? [stem]) readings[name] = null;
+        for (const name of originalsByStem.get(stem) ?? [stem]) {
+          readings[name] = dictionaryCandidate.get(name) ?? null;
+        }
       }
       for (const item of batch.parsed) {
         if (!accepted.has(item.name)) continue;
         const reading = sanitizeReading(item.reading);
+        if (!reading) continue;
         for (const name of originalsByStem.get(item.name) ?? []) readings[name] = reading;
       }
     }

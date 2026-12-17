@@ -5,6 +5,27 @@ import { sanitizeReading } from "./sanitize-mention";
 const KANA_ONLY =
   /^[\p{Script=Hiragana}\p{Script=Katakana}\p{White_Space}\u30fb\u00b7\u30fc]+$/u;
 const HAN_CHAR = /\p{Script=Han}/u;
+/** 連濁しうる清音の行。カ行・サ行・タ行・ハ行。 */
+const RENDAKU_ONSET = new Set([
+  "カ", "キ", "ク", "ケ", "コ",
+  "サ", "シ", "ス", "セ", "ソ",
+  "タ", "チ", "ツ", "テ", "ト",
+  "ハ", "ヒ", "フ", "ヘ", "ホ",
+]);
+/** ラベルが固有名詞系のときだけ、連濁しうる漢字複合を LLM に回す。 */
+const PROPER_NOUN_LABELS = new Set([
+  "person",
+  "per",
+  "place",
+  "location",
+  "loc",
+  "gpe",
+  "facility",
+  "organization",
+  "organisation",
+  "org",
+  "company",
+]);
 
 /**
  * 形態素の読み。空と "*" は辞書が読みを持たない印として扱う。
@@ -29,6 +50,11 @@ export type DictionaryReadingOptions = {
   acceptPersonName?: boolean;
   /** テスト用。渡したときは kuromojin をロードしない。 */
   tokenize?: (text: string) => readonly DictionarySurfaceToken[];
+  /**
+   * 名前ごとのラベル。Person / Place / Organization 等は固有名詞系。
+   * 未指定の名前は、形態素に固有名詞が含まれるかで判断する。
+   */
+  labels?: Readonly<Record<string, string | null | undefined>>;
 };
 
 export type DictionaryReadingReason =
@@ -95,18 +121,49 @@ function isKanjiSurface(surface: string): boolean {
   return seen;
 }
 
-/** 漢字形態素が 2 つ以上続くと、連結した読みは連濁や熟字訓で揺れうる。 */
-function hasConsecutiveKanjiTokens(tokens: readonly DictionarySurfaceToken[]): boolean {
-  let run = 0;
+function readingOnset(reading: string): string {
+  const first = [...reading.normalize("NFKC").trim()][0] ?? "";
+  const code = first.codePointAt(0) ?? 0;
+  if (code >= 0x3041 && code <= 0x3096) return String.fromCodePoint(code + 0x60);
+  return first;
+}
+
+function canRendaku(reading: string | undefined): boolean {
+  if (!reading) return false;
+  return RENDAKU_ONSET.has(readingOnset(reading));
+}
+
+/** 連続する漢字形態素の境界で、後続の読みが連濁しうる。 */
+function rendakuAtKanjiBoundary(tokens: readonly DictionarySurfaceToken[]): boolean {
+  let previousKanji = false;
   for (const token of tokens) {
-    if (!isKanjiSurface(token.surface_form)) {
-      run = 0;
-      continue;
-    }
-    run += 1;
-    if (run >= 2) return true;
+    const kanji = isKanjiSurface(token.surface_form);
+    if (kanji && previousKanji && canRendaku(token.reading)) return true;
+    previousKanji = kanji;
   }
   return false;
+}
+
+function hasProperNounToken(tokens: readonly DictionarySurfaceToken[]): boolean {
+  return tokens.some((token) => token.pos_detail_1 === "固有名詞");
+}
+
+/** true は固有名詞系、false はそれ以外、null はラベルなし。 */
+function properNounLabel(label: string | null | undefined): boolean | null {
+  if (label == null) return null;
+  const normalized = label.normalize("NFKC").trim().toLowerCase();
+  if (normalized.length === 0) return null;
+  return PROPER_NOUN_LABELS.has(normalized);
+}
+
+function isProperNounCompound(
+  tokens: readonly DictionarySurfaceToken[],
+  label: string | null | undefined,
+): boolean {
+  const labeled = properNounLabel(label);
+  if (labeled === true) return true;
+  if (labeled === false) return false;
+  return hasProperNounToken(tokens);
 }
 
 function hasReading(token: DictionarySurfaceToken): boolean {
@@ -144,9 +201,15 @@ function classifyWithTokenizer(
   if (tokens.some((token) => personTokenBlocks(token, options))) {
     return unresolved(key, "person_name");
   }
-  if (hasConsecutiveKanjiTokens(tokens)) return unresolved(key, "kanji_compound");
   const reading = sanitizeReading(tokens.map((token) => token.reading ?? "").join(""));
   if (!reading) return unresolved(key, "reading_missing");
+  const label = options?.labels?.[key];
+  if (
+    rendakuAtKanjiBoundary(tokens) &&
+    isProperNounCompound(tokens, label)
+  ) {
+    return { name: key, status: "unresolved", reading, reason: "kanji_compound" };
+  }
   return { name: key, status: "resolved", reading, reason: "dictionary" };
 }
 
@@ -162,7 +225,8 @@ async function dictionaryTokenizer(
  * 名前ごとに辞書段の判定を返す。入力の順を保つ。判定名は渡された名前のまま。
  * 敬称を外した本体がかなだけなら形態素解析に掛けない。
  * 辞書が 1 トークンで持つ複合語の読みはそのトークンを使う。
- * 漢字形態素が連続して割れた複合語は連結せず、呼び出し側が LLM に回す。
+ * 固有名詞系で、連続する漢字形態素の境界が連濁しうるときだけ LLM に回す。
+ * そのときも連結した辞書読みを候補として残す。
  */
 export async function resolveDictionaryReadings(
   names: readonly string[],

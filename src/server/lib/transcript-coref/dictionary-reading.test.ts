@@ -56,7 +56,7 @@ describe("resolveDictionaryReadings", () => {
 
     const allNames = await resolveDictionaryReadings(["山田太郎"], { acceptPersonName: true });
     expect(allNames).toEqual([
-      { name: "山田太郎", status: "unresolved", reading: null, reason: "kanji_compound" },
+      { name: "山田太郎", status: "unresolved", reading: "やまだたろう", reason: "kanji_compound" },
     ]);
   });
 
@@ -65,23 +65,56 @@ describe("resolveDictionaryReadings", () => {
     expect(decisions).toEqual([
       { name: "大人", status: "resolved", reading: "おとな", reason: "dictionary" },
       { name: "手紙", status: "resolved", reading: "てがみ", reason: "dictionary" },
-      { name: "一人", status: "unresolved", reading: null, reason: "kanji_compound" },
+      { name: "一人", status: "resolved", reading: "いちにん", reason: "dictionary" },
       { name: "大学さん", status: "resolved", reading: "だいがく", reason: "dictionary" },
     ]);
   });
 
-  it("does not concatenate consecutive kanji tokens when a single token is absent", async () => {
-    const split = await resolveDictionaryReadings(["花火"], {
-      tokenize: () => [
-        token({ surface_form: "花", reading: "ハナ" }),
-        token({ surface_form: "火", reading: "ヒ" }),
-      ],
+  it("sends only proper-noun compounds with a rendaku boundary to the model", async () => {
+    const parts = () => [
+      token({ surface_form: "花", reading: "ハナ" }),
+      token({ surface_form: "火", reading: "ヒ" }),
+    ];
+    const common = await resolveDictionaryReadings(["花火"], {
+      labels: { 花火: "Concept" },
+      tokenize: parts,
     });
-    expect(split).toEqual([
-      { name: "花火", status: "unresolved", reading: null, reason: "kanji_compound" },
+    expect(common).toEqual([
+      { name: "花火", status: "resolved", reading: "はなひ", reason: "dictionary" },
     ]);
 
+    const unlabeledCommon = await resolveDictionaryReadings(["花火"], { tokenize: parts });
+    expect(unlabeledCommon[0]).toMatchObject({ status: "resolved", reason: "dictionary", reading: "はなひ" });
+
+    const proper = await resolveDictionaryReadings(["花火"], {
+      labels: { 花火: "Organization" },
+      tokenize: parts,
+    });
+    expect(proper).toEqual([
+      { name: "花火", status: "unresolved", reading: "はなひ", reason: "kanji_compound" },
+    ]);
+
+    const noRendaku = await resolveDictionaryReadings(["花見"], {
+      labels: { 花見: "Place" },
+      tokenize: () => [
+        token({ surface_form: "花", reading: "ハナ" }),
+        token({ surface_form: "見", reading: "ミ" }),
+      ],
+    });
+    expect(noRendaku).toEqual([
+      { name: "花見", status: "resolved", reading: "はなみ", reason: "dictionary" },
+    ]);
+
+    const unlabeledProper = await resolveDictionaryReadings(["花火"], {
+      tokenize: () => [
+        token({ surface_form: "花", pos_detail_1: "固有名詞", pos_detail_2: "地域", reading: "ハナ" }),
+        token({ surface_form: "火", reading: "カ" }),
+      ],
+    });
+    expect(unlabeledProper[0]).toMatchObject({ status: "unresolved", reason: "kanji_compound", reading: "はなか" });
+
     const whole = await resolveDictionaryReadings(["花火"], {
+      labels: { 花火: "Person" },
       tokenize: () => [token({ surface_form: "花火", reading: "ハナビ" })],
     });
     expect(whole).toEqual([
