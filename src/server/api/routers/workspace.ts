@@ -39,7 +39,14 @@ import {
   listWritingHistory as listWritingHistoryRecords,
   restoreWritingHistory as restoreWritingHistoryRecord,
   upsertWorkspaceBySource,
+  workspaceReadModelData,
 } from "@/server/services/workspace/external-workspace";
+import { revalidateExternalWorkspace } from "@/server/services/workspace/workspace-cache";
+import {
+  activityCountsAgainstBaseline,
+  EMPTY_ACTIVITY_COUNTS,
+  parseActivityBaseline,
+} from "@/server/services/workspace/activity-read-model";
 
 export const TiptapContentSchema = z.object({
   type: z.string(),
@@ -331,24 +338,42 @@ export const workspaceRouter = createTRPCRouter({
         throw new Error("Workspace not found or access denied");
       }
 
-      if (
-        updateData.content != null ||
-        updateData.curatorialContext != null
-      ) {
-        await recordWritingHistoryIfNeeded({
-          db: ctx.db,
-          workspaceId: id,
-          previousContent: existingWorkspace.content,
-          currentContent: updateData.content ?? existingWorkspace.content,
-          previousGraph: readLiveGraphFromCuratorialContext(
-            existingWorkspace.curatorialContext,
-          ),
-          currentGraph: readLiveGraphFromCuratorialContext(
-            updateData.curatorialContext ?? existingWorkspace.curatorialContext,
-          ),
-          changedById: ctx.session.user.id,
-        });
-      }
+      const nextContent = updateData.content ?? existingWorkspace.content;
+      const nextContext =
+        updateData.curatorialContext ?? existingWorkspace.curatorialContext;
+      const nextName = updateData.name ?? existingWorkspace.name;
+      const touched =
+        updateData.content != null || updateData.curatorialContext != null;
+      const baseline = parseActivityBaseline(existingWorkspace.activityBaseline);
+      const recorded = touched
+        ? await recordWritingHistoryIfNeeded({
+            db: ctx.db,
+            workspaceId: id,
+            previousContent: existingWorkspace.content,
+            currentContent: nextContent,
+            previousGraph: readLiveGraphFromCuratorialContext(
+              existingWorkspace.curatorialContext,
+            ),
+            currentGraph: readLiveGraphFromCuratorialContext(nextContext),
+            changedById: ctx.session.user.id,
+            baseline,
+          })
+        : { recorded: false as const, nextBaseline: baseline };
+
+      const pending = recorded.recorded
+        ? EMPTY_ACTIVITY_COUNTS
+        : touched && baseline
+          ? activityCountsAgainstBaseline(
+              baseline,
+              nextContent,
+              readLiveGraphFromCuratorialContext(nextContext),
+            )
+          : null;
+      const writeBaseline = recorded.recorded
+        ? recorded.nextBaseline
+        : pending
+          ? baseline
+          : null;
 
       // ワークスペースを更新
       const { referencedTopicSpaceIds, tags, ...dataToUpdate } = updateData;
@@ -365,6 +390,14 @@ export const workspaceRouter = createTRPCRouter({
                 })),
               }
             : undefined,
+          ...workspaceReadModelData({
+            name: nextName,
+            content: nextContent,
+            curatorialContext: nextContext,
+            sourceKey: existingWorkspace.sourceKey,
+            baseline: writeBaseline,
+            pending,
+          }),
         },
         include: {
           referencedTopicSpaces: true,
@@ -378,6 +411,7 @@ export const workspaceRouter = createTRPCRouter({
         },
       });
 
+      revalidateExternalWorkspace(existingWorkspace.source);
       return updatedWorkspace;
     }),
 
@@ -405,12 +439,14 @@ export const workspaceRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      return restoreWritingHistoryRecord({
+      const restored = await restoreWritingHistoryRecord({
         db: ctx.db,
         workspaceId: input.workspaceId,
         historyId: input.historyId,
         userId: ctx.session.user.id,
       });
+      revalidateExternalWorkspace(restored.source);
+      return restored;
     }),
 
   upsertBySource: protectedProcedure
@@ -429,7 +465,7 @@ export const workspaceRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      return upsertWorkspaceBySource({
+      const workspace = await upsertWorkspaceBySource({
         db: ctx.db,
         userId: ctx.session.user.id,
         source: input.source,
@@ -443,6 +479,8 @@ export const workspaceRouter = createTRPCRouter({
         recordHistory: input.recordHistory,
         forceHistory: input.forceHistory,
       });
+      revalidateExternalWorkspace(input.source);
+      return workspace;
     }),
 
   addCollaborator: protectedProcedure
@@ -571,6 +609,7 @@ export const workspaceRouter = createTRPCRouter({
         data: { isDeleted: true },
       });
 
+      revalidateExternalWorkspace(workspace.source);
       return deletedWorkspace;
     }),
 
@@ -674,7 +713,7 @@ export const workspaceRouter = createTRPCRouter({
       let response;
       try {
         response = await openai.responses.create({
-          model: "gpt-4.1-nano",
+          model: "gpt-6-luna",
           tools: topicSpaceTools,
           input: isDeepMode
             ? getTextCompletionDeepPrompt(ctx.locale, {
@@ -695,7 +734,7 @@ export const workspaceRouter = createTRPCRouter({
         );
         // MCPツールが失敗した場合は基本的なテキスト補完にフォールバック
         response = await openai.responses.create({
-          model: "gpt-4.1-nano",
+          model: "gpt-6-luna",
           input: getTextCompletionFallbackPrompt(ctx.locale, baseText),
         });
       }
@@ -756,7 +795,7 @@ export const workspaceRouter = createTRPCRouter({
       let response;
       try {
         response = await openai.responses.create({
-          model: "gpt-4.1-nano",
+          model: "gpt-6-luna",
           input: getTextCompletionWithGraphPrompt(ctx.locale, {
             baseText,
             graphContextText,
@@ -765,7 +804,7 @@ export const workspaceRouter = createTRPCRouter({
       } catch (error) {
         // フォールバック
         response = await openai.responses.create({
-          model: "gpt-4.1-nano",
+          model: "gpt-6-luna",
           input: getTextCompletionWithGraphFallbackPrompt(ctx.locale, {
             baseText,
             graphContextText,
@@ -1102,6 +1141,7 @@ export const workspaceRouter = createTRPCRouter({
         },
       });
 
+      revalidateExternalWorkspace(workspace.source);
       return updatedWorkspace;
     }),
 

@@ -11,11 +11,17 @@ export async function GET(request: NextRequest) {
 
   const requestedSource = request.nextUrl.searchParams.get("source")?.trim();
   const source = requestedSource ? requestedSource : "sos-research";
+  const sinceRaw = request.nextUrl.searchParams.get("since")?.trim();
+  const since = sinceRaw ? new Date(sinceRaw) : null;
+  if (sinceRaw && !Number.isFinite(since?.getTime())) {
+    return NextResponse.json({ error: "since is invalid" }, { status: 400 });
+  }
   try {
     const activity = await listWritingUsageActivity({
       db,
       userId: auth.userId,
       source,
+      since,
     });
     return NextResponse.json(activity);
   } catch (error) {

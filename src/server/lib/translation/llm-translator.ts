@@ -14,8 +14,10 @@ export class LLMTranslator {
   constructor() {
     this.llm = new ChatOpenAI({
       temperature: 0.0,
-      model: "gpt-4o-mini",
-      maxTokens: 2000,
+      model: "gpt-6-luna",
+      // gpt-6-luna は reasoning モデルのため maxCompletionTokens と effort=none が必要。
+      maxCompletionTokens: 2000,
+      reasoning: { effort: "none" },
     });
   }
 

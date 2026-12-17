@@ -1,5 +1,6 @@
 /**
  * Scan UI-facing source for hardcoded Japanese in string literals.
+ * Test files and `__tests__` directories are not UI and are skipped.
  *
  * Usage:
  *   npm run i18n:check
@@ -16,6 +17,7 @@ const TARGET_DIRS = ["src/app", "src/features"].map((dir) =>
 
 const JAPANESE_RE = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/;
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx"]);
+const TEST_FILE_RE = /\.(?:test|spec)\.tsx?$/;
 const IGNORE_LINE_RE = /i18n-check-ignore/;
 const CONSOLE_CALL_RE = /console\.(log|error|warn|info|debug)\s*\(/;
 const LOCALE_METADATA_RE = /^\s*(ja|en)\s*:\s*["'`]/;
@@ -34,10 +36,18 @@ function walkDir(dir: string, files: string[] = []): string[] {
     const fullPath = path.join(dir, entry);
     const stats = statSync(fullPath);
     if (stats.isDirectory()) {
-      if (entry === "api" || entry === "_utils" || entry === "_hooks") {
+      if (
+        entry === "api" ||
+        entry === "_utils" ||
+        entry === "_hooks" ||
+        entry === "__tests__"
+      ) {
         continue;
       }
       walkDir(fullPath, files);
+      continue;
+    }
+    if (TEST_FILE_RE.test(entry)) {
       continue;
     }
     if (SOURCE_EXTENSIONS.has(path.extname(entry))) {

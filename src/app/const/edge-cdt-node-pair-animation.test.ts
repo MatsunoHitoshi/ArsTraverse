@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import {
   CDT_CATEGORIES,
 } from "@/app/const/edge-cdt-animation";
@@ -15,7 +15,7 @@ import {
 const UNIT_VEC_RIGHT = { ux: 1, uy: 0 };
 const UNIT_VEC_DIAG = { ux: Math.SQRT1_2, uy: Math.SQRT1_2 };
 
-test.describe("edge-cdt-node-pair-animation", () => {
+describe("edge-cdt-node-pair-animation", () => {
   test("CDT_NODE_PAIR_MAP は8カテゴリすべてにエントリがある", () => {
     for (const category of CDT_CATEGORIES) {
       const spec = CDT_NODE_PAIR_MAP[category];

@@ -59,8 +59,8 @@ export const assistantRouter = createTRPCRouter({
         name: "記事執筆アシスタント",
         instructions:
           "あなたは美術について紹介する記事を執筆する専門家です。必ず与えられた文脈からわかる情報を使用して回答を生成してください。",
-        model: "gpt-4.1-nano",
-        temperature: 1.0,
+        model: "gpt-6-luna",
+        // gpt-6-luna は reasoning モデルのため、非対応の temperature は指定しない。
       });
       const thread = await openai.beta.threads.create({
         messages: [
@@ -141,8 +141,8 @@ export const assistantRouter = createTRPCRouter({
         name: "記事執筆アシスタント",
         instructions:
           "あなたは美術について紹介する記事を執筆する専門家です。必ず与えられた文脈からわかる情報のみを使用して回答を生成してください。",
-        model: "gpt-4.1-nano",
-        temperature: 1.0,
+        model: "gpt-6-luna",
+        // gpt-6-luna は reasoning モデルのため、非対応の temperature は指定しない。
       });
       const thread = await openai.beta.threads.create({
         messages: [

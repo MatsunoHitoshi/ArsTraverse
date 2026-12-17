@@ -512,7 +512,8 @@ function hasBlockEvidence(
   return false;
 }
 
-function isSketchEntity(
+/** 下書きノード／関係。公開件数と活動集計の基準を同じにする。 */
+export function isSketchGraphEntity(
   entity: GraphRecord & { id: string },
   graph: unknown,
   kind: "node" | "relationship",
@@ -521,6 +522,14 @@ function isSketchEntity(
     graphEditOf(entity) === SKETCH_GRAPH_EDIT ||
     editIdSet(graph, "sketches", kind).has(entity.id)
   );
+}
+
+function isSketchEntity(
+  entity: GraphRecord & { id: string },
+  graph: unknown,
+  kind: "node" | "relationship",
+): boolean {
+  return isSketchGraphEntity(entity, graph, kind);
 }
 
 function isImageSourced(

@@ -23,8 +23,8 @@ export async function generateMetadata({
   const { locale } = await params;
 
   const descriptions: Record<string, string> = {
-    ja: "関係性の宇宙を横断する可視化アーカイブツール",
-    en: "A visualization archive tool for traversing relational universes",
+    ja: "芸術文化活動の文脈をひらくアーカイブシステム",
+    en: "An archive system for opening up the context of arts and culture",
   };
 
   return {

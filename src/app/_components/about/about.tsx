@@ -10,6 +10,9 @@ import { Link } from "i18n/navigation";
 const CONTACT_FORM_URL =
   "https://docs.google.com/forms/d/e/1FAIpQLSfLwbbr5i3d_lLJ8V2eSqqJ-GGQaEkQa_FehAQ_OCU8kBRQ5g/viewform?usp=pp_url&entry.1186430411=%E3%81%8A%E5%95%8F%E3%81%84%E5%90%88%E3%82%8F%E3%81%9B%E5%86%85%E5%AE%B9%EF%BC%9AArsTraverse%E3%81%AB%E9%96%A2%E3%81%99%E3%82%8B%E3%81%8A%E5%95%8F%E3%81%84%E5%90%88%E3%82%8F%E3%81%9B%0A--%E4%B8%8B%E8%A8%98%E3%81%AB%E3%81%8A%E5%95%8F%E3%81%84%E5%90%88%E3%82%8F%E3%81%9B%E3%82%92%E3%81%94%E8%A8%98%E5%85%A5%E3%81%8F%E3%81%A0%E3%81%95%E3%81%84--%0A";
 
+const MITOU_SUPER_CREATOR_URL =
+  "https://www.ipa.go.jp/jinzai/mitou/koubo/career/2025/2025-supercreator-07.html";
+
 const highlight = (chunks: React.ReactNode) => (
   <span className="text-orange-400">{chunks}</span>
 );
@@ -97,14 +100,39 @@ export const About = async () => {
                       height={1080}
                     />
                   </MainDescription>
-                  <MainDescription title={t("featureFilterTitle")}>
-                    <div>{t("featureFilterBody")}</div>
-                    <Image
-                      src="/images/about/arstraverse-filter-and-guide.gif"
-                      alt={t("featureFilterAlt")}
-                      width={1080}
-                      height={1080}
-                    />
+                  <MainDescription title={t("featureWritingTitle")}>
+                    <div>{t("featureWritingBody")}</div>
+                    <video
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      preload="metadata"
+                      aria-label={t("featureWritingVideoLabel")}
+                      className="w-full"
+                    >
+                      <source
+                        src="/videos/about/editor-diagram-sync.mp4"
+                        type="video/mp4"
+                      />
+                    </video>
+                  </MainDescription>
+                  <MainDescription title={t("featureStoryTitle")}>
+                    <div>{t("featureStoryBody")}</div>
+                    <video
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      preload="metadata"
+                      aria-label={t("featureStoryVideoLabel")}
+                      className="w-full"
+                    >
+                      <source
+                        src="/videos/about/storytelling-demo.mp4"
+                        type="video/mp4"
+                      />
+                    </video>
                   </MainDescription>
                   <MainDescription
                     title={t("featureEditTitle")}
@@ -119,11 +147,7 @@ export const About = async () => {
                       height={1000}
                     />
                   </MainDescription>
-                  <MainDescription
-                    title={t("featureCommunityTitle")}
-                    // developing
-                    developingLabel={t("developing")}
-                  >
+                  <MainDescription title={t("featureCommunityTitle")}>
                     <div>{t("featureCommunityBody")}</div>
                     <Image
                       src="/images/about/data-repository.png"
@@ -219,7 +243,18 @@ export const About = async () => {
                   </div>
                 </MainDescription>
                 <MainDescription title={t("developerTitle")}>
-                  <div className="flex flex-col items-center">
+                  <div className="flex w-full flex-col items-center gap-6">
+                    <a
+                      href={MITOU_SUPER_CREATOR_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex max-w-full items-center justify-center rounded-full bg-orange-500 px-3 py-1 text-center text-xs font-medium text-slate-900 hover:bg-orange-400"
+                    >
+                      {t("mitouBadge")}
+                    </a>
+                    <p className="w-full text-left text-sm leading-relaxed">
+                      {t("mitouNote")}
+                    </p>
                     <OgpScraper url="https://matsuno.caric.jp" />
                   </div>
                 </MainDescription>

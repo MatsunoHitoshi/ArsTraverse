@@ -1,9 +1,9 @@
 import { createId } from "@paralleldrive/cuid2";
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import { fuseGraphs } from "@/app/_utils/kg/data-disambiguation";
-import { makeGraphNode, makeGraphRelationship } from "../helpers/graph-fixtures";
+import { makeGraphNode, makeGraphRelationship } from "../../../../e2e/helpers/graph-fixtures";
 
-test.describe("fuseGraphs", () => {
+describe("fuseGraphs", () => {
   test("同名ノード統合後に (from, to, type) が重複するエッジを除去する", async () => {
     const sharedNodeId = createId();
     const targetOnlyNodeId = createId();

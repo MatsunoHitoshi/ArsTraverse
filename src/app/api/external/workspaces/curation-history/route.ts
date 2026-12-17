@@ -5,6 +5,7 @@ import {
   listCurationHistories,
   undoCurationHistories,
 } from "@/server/services/workspace/external-workspace";
+import { revalidateExternalWorkspace } from "@/server/services/workspace/workspace-cache";
 
 const SOURCES = ["sos-research", "sos-research-concept"];
 
@@ -50,6 +51,7 @@ export async function POST(request: NextRequest) {
       historyIds: body.historyIds.filter((id) => typeof id === "string"),
       sources: SOURCES,
     });
+    for (const source of SOURCES) revalidateExternalWorkspace(source);
     return NextResponse.json(result);
   } catch (error) {
     const message =

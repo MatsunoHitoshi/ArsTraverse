@@ -1,7 +1,7 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import { resolveDraftEntityProperties } from "@/server/services/graph-edit-proposal/resolve-draft-entity-properties";
 
-test.describe("resolveDraftEntityProperties", () => {
+describe("resolveDraftEntityProperties", () => {
   test("keeps existing properties when input is undefined", () => {
     expect(
       resolveDraftEntityProperties({ genre: "fiction", year: "2020" }, undefined),
