@@ -1,7 +1,7 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import { calcEdgeLabelPos } from "@/app/_components/d3/force/storytelling-graph/utils/graph-utils";
 
-test.describe("storytelling graph utils", () => {
+describe("storytelling graph utils", () => {
   test("calcEdgeLabelPos: 水平エッジで中点上側にラベルを配置する", () => {
     const pos = calcEdgeLabelPos(0, 0, 10, 0, false, false);
 

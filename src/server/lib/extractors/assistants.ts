@@ -68,7 +68,7 @@ export class AssistantsApiExtractor implements Extractor {
       name: "Graph Database Assistant",
       instructions:
         "You are a top-tier algorithm designed for extracting information in structured formats to build a knowledge graph. Your task is to identify the Nodes and Relations requested with the user prompt from a given file.",
-      model: "gpt-4o-mini",
+      model: "gpt-6-luna",
       tools: [{ type: "file_search" }],
       temperature: 0.0,
     });

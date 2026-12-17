@@ -3,6 +3,7 @@ import { api } from "@/trpc/react";
 import { signOut, useSession } from "next-auth/react";
 import { useTranslations } from "next-intl";
 import { Button } from "../button/button";
+import { McpAccessTokens } from "./mcp-access-tokens";
 import { TabsContainer } from "../tab/tab";
 import { ListboxInput } from "../input/listbox-input";
 import React, { useState, useTransition } from "react";
@@ -90,7 +91,7 @@ export const Account = () => {
 
   return (
     <TabsContainer>
-      <div className="p-6">
+      <div className="min-h-0 flex-1 overflow-y-auto p-6">
         <div className="mb-6">
           <div className="mb-4 text-lg font-semibold text-slate-50">
             {t("profile")}
@@ -200,6 +201,8 @@ export const Account = () => {
             )}
           </div>
         </div>
+
+        <McpAccessTokens />
 
         <div className="border-t border-slate-600 pt-6">
           <Button

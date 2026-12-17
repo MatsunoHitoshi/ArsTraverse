@@ -115,7 +115,9 @@ async function runAnnotateStorySegments(
 
   const llm = new ChatOpenAI({
     temperature: 0.2,
-    model: "gpt-4o-mini",
+    model: "gpt-6-luna",
+    // gpt-6-luna は reasoning モデル。temperature を使うには effort を none にする必要がある。
+    reasoning: { effort: "none" },
   });
 
   const edgeIdsList = internalEdgesDetailed
@@ -847,7 +849,9 @@ export const copilotProcedures = {
 
       const llm = new ChatOpenAI({
         temperature: 0.3,
-        model: "gpt-4o-mini", // より賢いモデルを使用
+        model: "gpt-6-luna", // より賢いモデルを使用
+        // gpt-6-luna は reasoning モデル。temperature を使うには effort を none にする必要がある。
+        reasoning: { effort: "none" },
       });
 
       // グラフのメタデータを抽出
@@ -1134,7 +1138,9 @@ export const copilotProcedures = {
 
       const llm = new ChatOpenAI({
         temperature: 0.3,
-        model: "gpt-4o-mini",
+        model: "gpt-6-luna",
+        // gpt-6-luna は reasoning モデル。temperature を使うには effort を none にする必要がある。
+        reasoning: { effort: "none" },
       });
 
       const stance = curatorialContext?.stance
@@ -1287,7 +1293,9 @@ export const copilotProcedures = {
 
       const llm = new ChatOpenAI({
         temperature: 0.3,
-        model: "gpt-4o-mini",
+        model: "gpt-6-luna",
+        // gpt-6-luna は reasoning モデル。temperature を使うには effort を none にする必要がある。
+        reasoning: { effort: "none" },
       });
 
       const stance = curatorialContext?.stance
@@ -1929,7 +1937,9 @@ Community ${idx + 1} (ID: ${c.communityId}):
 
       const llm = new ChatOpenAI({
         temperature: 0.3,
-        model: "gpt-4o-mini",
+        model: "gpt-6-luna",
+        // gpt-6-luna は reasoning モデル。temperature を使うには effort を none にする必要がある。
+        reasoning: { effort: "none" },
       });
 
       const wordCount = 200;
@@ -2385,7 +2395,9 @@ Community ID: ${communityId}
 
       const llm = new ChatOpenAI({
         temperature: 0.3,
-        model: "gpt-4o-mini",
+        model: "gpt-6-luna",
+        // gpt-6-luna は reasoning モデル。temperature を使うには effort を none にする必要がある。
+        reasoning: { effort: "none" },
       });
 
       const stance = curatorialContext?.stance

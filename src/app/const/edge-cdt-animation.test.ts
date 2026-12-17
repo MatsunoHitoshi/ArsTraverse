@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import {
   CDT_ANIMATION_MAP,
   CDT_CATEGORIES,
@@ -15,7 +15,7 @@ import {
   normalizeCdtCategory,
 } from "@/server/services/kg/edge-motion-classification";
 
-test.describe("edge-cdt-animation", () => {
+describe("edge-cdt-animation", () => {
   test("CDT_CATEGORIES は8種類すべてマップに定義されている", () => {
     for (const category of CDT_CATEGORIES) {
       const config = CDT_ANIMATION_MAP[category];

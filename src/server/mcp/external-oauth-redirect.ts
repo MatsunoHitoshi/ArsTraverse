@@ -35,15 +35,22 @@ export function validateExternalOAuthRedirectUri(redirectUri: string): boolean {
   });
 }
 
+function isFiniteTimestamp(value: string): boolean {
+  return Number.isFinite(Date.parse(value));
+}
+
 export function buildExternalOAuthRedirectUrl(input: {
   redirectUri: string;
   token: string;
-  expiresAt: string;
+  /** 無期限のときは null または省略。expires_at は付けない。 */
+  expiresAt?: string | null;
   state?: string;
 }): string {
   const url = new URL(input.redirectUri);
   url.searchParams.set("token", input.token);
-  url.searchParams.set("expires_at", input.expiresAt);
+  if (input.expiresAt && isFiniteTimestamp(input.expiresAt)) {
+    url.searchParams.set("expires_at", input.expiresAt);
+  }
   if (input.state) {
     url.searchParams.set("state", input.state);
   }

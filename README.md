@@ -337,4 +337,4 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ---
 
-**ArsTraverse** - Navigating the universe of relationships through visualization and collaborative knowledge construction.
+**ArsTraverse** - An archive system for opening up the context of arts and culture.

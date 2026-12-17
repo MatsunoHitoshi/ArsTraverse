@@ -1,12 +1,12 @@
 import { createId } from "@paralleldrive/cuid2";
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import {
   buildRelationshipCreateRowsFromIdMap,
   mapFrontendGraphToPrismaGraph,
   mapFrontendRelationshipToPrisma,
 } from "@/server/domain/kg/graph-format";
 
-test.describe("graph-format", () => {
+describe("graph-format", () => {
   test("mapFrontendRelationshipToPrisma は sourceId/targetId を fromNodeId/toNodeId に変換する", () => {
     const rel = mapFrontendRelationshipToPrisma({
       id: "rel-1",

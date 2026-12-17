@@ -15,7 +15,7 @@ MCP（`/api/mcp`）や TopicSpace 公開 REST API（`/api/topic-spaces/{id}`）�
 
 トークンは `/mcp/authorize` で発行（**プラットフォーム** スコープで十分。TopicSpace 未作成でも Workspace API は利用可能）。外部 Web アプリ連携では `redirect_uri` + `EXTERNAL_OAUTH_REDIRECT_URIS` による OAuth 風コールバックも利用できる（詳細は [MCP 認証 — 外部 OAuth リダイレクト](./mcp-authentication.md#外部-oauth-リダイレクトweb-アプリ連携)）。
 
-新規作成時、トークンに紐づくユーザーが Workspace の **所有者** になる。
+新規作成時、トークンに紐づくユーザーが Workspace の **所有者** になる。読み書きは、ログイン済み（有効なトークンまたはセッション）であれば所有者や共同編集者でなくてもできる。未認証は `401`。
 
 ## 識別子: `source` + `sourceKey`
 
@@ -27,8 +27,8 @@ MCP（`/api/mcp`）や TopicSpace 公開 REST API（`/api/topic-spaces/{id}`）�
 DB 上は `@@unique([source, sourceKey])`。同一ペアは 1 Workspace にマップされる。
 
 - **作成**: `PUT` で存在しなければ新規作成（所有者 = 認証ユーザー）
-- **更新**: 所有者または **collaborator** が `content` 等を更新可能
-- **論理削除後の復活**: 削除済み（`isDeleted: true`）の同一 `source`/`sourceKey` を `PUT` すると復活する。**所有者または collaborator のみ** 可能。それ以外は `403`
+- **更新**: 認証済みユーザーが `content` 等を更新できる
+- **論理削除後の復活**: 削除済み（`isDeleted: true`）の同一 `source`/`sourceKey` を `PUT` すると、認証済みユーザーが復活できる
 
 GUI から作成した Workspace は `source` / `sourceKey` が `null` のため、この API の upsert キーには使えない。
 
@@ -38,6 +38,8 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 | -------- | ---------------------------------------- | ----------------------------------------- |
 | `GET`    | `/api/external/me`                       | 認証ユーザー情報                          |
 | `GET`    | `/api/external/workspaces`               | `source` 単位の一覧、または 1 件取得      |
+| `GET`    | `/api/external/workspaces/summary`       | 本文とグラフを含まない一覧                |
+| `GET`    | `/api/external/workspaces/graphs`        | 統合グラフ用（キャッシュ）                |
 | `PUT`    | `/api/external/workspaces`               | `source` + `sourceKey` による upsert      |
 | `GET`    | `/api/external/workspaces/history`       | 執筆履歴一覧                              |
 | `POST`   | `/api/external/workspaces/history`       | 履歴から本文を復元                        |
@@ -52,10 +54,44 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
   "user": {
     "id": "clxxx...",
     "name": "Curator Name",
+    "email": "curator@example.com",
     "image": "https://..."
   }
 }
 ```
+
+`email` は認証した本人のアドレスだけ返す。履歴の `changedBy` など、他のユーザーを含む応答には含めない。
+
+## GET `/api/external/workspaces/summary`
+
+`source` 単位の軽い一覧。本文 (`content`) とキュレトリアルコンテキストは返さない。執筆一覧と manifest 向け。
+
+| フィールド | 説明 |
+| ---------- | ---- |
+| `publishedNodeCount` / `publishedRelationshipCount` | 下書き除外、削除済みブロックの剪定、住所断片の除外のあとの件数。未計算の間は全列を読んで同じ関数で埋めた値を返す（`ready: false`） |
+| `listMeta` | `sectionId`、`theme`、`outlineOrder`、`writingStatus`、`title`、概念記事の `redirectTo` / `hasCommentary`。ライブグラフは含まない |
+| `ready` | 件数列が埋まっていて、この応答が大きな JSON 列を読んでいないとき `true` |
+
+既存の `GET /api/external/workspaces` はそのまま全列を返す。
+
+## GET `/api/external/workspaces/graphs`
+
+統合グラフ用。`content` と `liveGraph` だけを、`source` 単位で返す。サーバー側で `unstable_cache` し、Workspace の保存・復元・削除・整備の取り消し、および ArsTraverse 画面からの更新で `revalidateTag` する。認証は毎回確認する。キャッシュは source ごとで、ユーザーでは分けない（この API は認証済みなら同じ一覧を返す）。
+
+## PUT `/api/external/workspaces` の追加フィールド
+
+| フィールド | 説明 |
+| ---------- | ---- |
+| `response` | `"ack"` のとき `{ id, source, sourceKey, updatedAt }` だけ返す。省略時は従来の Workspace 全体 |
+| `expectedUpdatedAt` | 前回応答の `updatedAt`。サーバーの値と違えば **409** `{ error: "workspace was updated", workspace: { id, source, sourceKey, updatedAt } }`。本文は書き込まない |
+
+履歴を残す保存は、差分のために保存前の本文とグラフをまだ読む。更新結果としての本文の読み直しはしない。履歴を残さず `response: "ack"` で本文とコンテキストを両方送る保存は、大きな JSON を事前に読まない。
+
+## 活動量・利用ログ
+
+`GET /api/external/workspaces/usage-activity` と `GET /api/external/workspaces/usage-log-all` は、件数列とスナップショットが埋まっていればグラフ JSON を読まない。埋まっていない間は従来の計算に戻るので、数字は変わらない。任意の `since`（ISO 8601）を付けると、その時刻以降だけに絞る。省略時は従来どおり。
+
+埋め込みは `scripts/backfill-workspace-read-models.ts`。手順はプルリクエストの説明に書く。
 
 ## GET `/api/external/workspaces`
 
@@ -66,7 +102,7 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 | `source`    | はい | 外部アプリ識別子                                             |
 | `sourceKey` | 任意 | 指定時は 1 件取得。未指定時は `source` に属する一覧（`updatedAt` 降順） |
 
-アクセス可能な Workspace は **所有者または collaborator** のみ。該当なしは `404`（単件）または空配列（一覧）。
+認証済みユーザーは、指定した `source` の Workspace を一覧・取得できる。該当なしは `404`（単件）または空配列（一覧）。
 
 ### レスポンス（単件）
 
@@ -126,8 +162,7 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 | HTTP | 条件                                                         |
 | ---- | ------------------------------------------------------------ |
 | 400  | `source` / `sourceKey` 欠落                                  |
-| 403  | 既存 Workspace への書き込み権限なし、または削除済みの復活不可 |
-| 401  | トークン・セッション無効                                     |
+| 401  | トークン・セッション無効。認証済みなら所有者でなくても更新できる |
 
 ## GET `/api/external/workspaces/history`
 
@@ -184,7 +219,7 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 
 ## POST `/api/external/workspaces/history`
 
-履歴 1 件の `currentContent` を Workspace 本文に、`currentGraph` があれば `curatorialContext` 内のライブグラフにも復元する。グラフ欄がない古い履歴は本文のみ戻す。復元操作自体も履歴に記録される（`changeDescription`: 「履歴から復元しました」）。
+履歴 1 件の保存時点の本文（`currentContent`）とグラフを Workspace に復元する。表示中の差分だけを打ち消すのではなく、その版のスナップショット全体へ巻き戻す。グラフは `currentGraph` を使う。`previousGraph` だけある行は、この版にグラフが残っていないものとして本文のみ戻す。両方無いレガシー行だけ、前後の履歴から当時のグラフを補う。それでもグラフが無い履歴は本文のみ戻す。復元操作自体も履歴に記録される（`changeDescription`: 「履歴から復元しました」）。
 
 ### リクエストボディ
 
@@ -203,7 +238,7 @@ GUI から作成した Workspace は `source` / `sourceKey` が `null` のため
 
 ## POST `/api/external/workspaces/collaborators`
 
-**Workspace 所有者のみ** が共同編集者を追加できる。
+共同編集者でなくても、認証済みユーザーは Workspace を読み書きできる。このエンドポイントで共同編集者を追加できるのは、これまでどおり **Workspace 所有者のみ**。
 
 ### リクエストボディ
 
@@ -310,7 +345,7 @@ curl -s -X POST "$BASE/api/external/workspaces/collaborators" \
 1. ArsTraverse `.env` に `EXTERNAL_OAUTH_REDIRECT_URIS` を設定
 2. ユーザーを `/mcp/authorize?client=...&redirect_uri=...&state=...` にリダイレクト
 3. Google ログイン → 「アクセスを許可」
-4. `redirect_uri?token=...&expires_at=...&state=...` でトークン受取
+4. `redirect_uri?token=...&expires_at=...&state=...` でトークンを受け取る。この経路では無期限トークンは発行しない
 5. 以降、上記 REST を `Authorization: Bearer` で呼び出す
 
 ## 関連ファイル

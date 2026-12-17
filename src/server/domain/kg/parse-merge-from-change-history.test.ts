@@ -1,11 +1,11 @@
-import { test, expect } from "@playwright/test";
+import { describe, expect, test } from "vitest";
 import {
   GraphChangeEntityType,
   GraphChangeType,
 } from "@prisma/client";
 import { parseNodeMergeFromChangeHistory } from "@/server/domain/kg/parse-merge-from-change-history";
 
-test.describe("parseNodeMergeFromChangeHistory", () => {
+describe("parseNodeMergeFromChangeHistory", () => {
   test("手動統合履歴から代表ノードと統合対象を復元する", () => {
     const canonicalId = "canonical-node";
     const removedId = "removed-node";

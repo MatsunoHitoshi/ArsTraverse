@@ -44,7 +44,7 @@ Options:
   --dry-run          Scan and plan only; no draft mutations or submit
   --with-context     Fetch MCP contextual descriptions for low-confidence merges
   --resume <runId>   Resume from a previous run (checkpoint B onward)
-  --model <name>     OpenAI model override (default: gpt-4o-mini)
+  --model <name>     OpenAI model override (default: gpt-6-luna)
   --no-submit        Create draft and apply changes but do not submit proposal
   --help             Show this help
 
@@ -93,7 +93,7 @@ export function loadConfig(argv: string[]): AgentConfig {
     model:
       (typeof args.model === "string" ? args.model : undefined) ??
       process.env.ALIGNMENT_AGENT_MODEL ??
-      "gpt-4o-mini",
+      "gpt-6-luna",
     dryRun: args["dry-run"] === true,
     withContext: args["with-context"] === true,
     resumeRunId:
