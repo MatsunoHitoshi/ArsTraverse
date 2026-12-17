@@ -11,8 +11,10 @@
  * - plainTextOverlay.sourceGraph、sourceGraph、plainTextGraph を持つオブジェクト。
  *   こちらは本番と同じ人物相当のノードだけを取る。
  *
+ * 敬称は推定の前に外す。辞書が 1 トークンで持つ複合語の読みはそのトークンを使う。
+ * 漢字形態素が連続して割れた複合語は連結せず LLM に回す。
  * --dict-only は LLM を呼ばない。それ以外は辞書で決まらなかった名前だけを
- * KG_READING_MODEL（既定 gpt-5.4-nano）へ送る。
+ * KG_READING_MODEL（既定 gpt-5.4-nano）へ送る。敬称を外した本体を送る。
  * 費用は gpt-5.4-nano の公開標準料金（入力 0.20 USD、出力 1.25 USD / 100万トークン）で見積もる。
  * 円は --usd-jpy（既定 150）の仮定レートで、為替の取得はしない。
  */
@@ -26,6 +28,7 @@ import {
   type ReadingTokenUsage,
 } from "../src/server/lib/transcript-coref/estimate-readings";
 import { parseReadingEvalInput, type ReadingEvalItem } from "../src/server/lib/transcript-coref/reading-eval-input";
+import { stripReadingHonorific } from "../src/server/lib/transcript-coref/reading-honorifics";
 import { toReadingKey } from "../src/server/lib/transcript-coref/normalize-name";
 import { sanitizeReading } from "../src/server/lib/transcript-coref/sanitize-mention";
 import {
@@ -47,6 +50,7 @@ const REASONS = [
   "unknown",
   "reading_missing",
   "person_name",
+  "kanji_compound",
 ] as const;
 
 type Cli = {
@@ -144,6 +148,7 @@ function printStage1(decisions: readonly DictionaryReadingDecision[]): void {
   console.log(`    unknown: ${counts.unknown ?? 0}`);
   console.log(`    reading_missing: ${counts.reading_missing ?? 0}`);
   console.log(`    person_name: ${counts.person_name ?? 0}`);
+  console.log(`    kanji_compound: ${counts.kanji_compound ?? 0}`);
 }
 
 function printAgreement(
@@ -258,7 +263,15 @@ async function main(): Promise<void> {
     },
   });
   const elapsedMs = Date.now() - started;
-  const llmNames = decisions.filter((decision) => decision.status !== "resolved").length;
+  const llmStems = new Set(
+    decisions
+      .filter((decision) => decision.status !== "resolved")
+      .map((decision) => {
+        const stem = stripReadingHonorific(decision.name);
+        return stem.length > 0 ? stem : decision.name;
+      }),
+  );
+  const llmNames = llmStems.size;
   const batches = llmNames === 0 ? 0 : Math.ceil(llmNames / 40);
   const usd = costUsd(usage);
   printStage1(decisions);

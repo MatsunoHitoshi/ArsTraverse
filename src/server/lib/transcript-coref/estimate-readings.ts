@@ -6,6 +6,7 @@ import {
   type DictionaryReadingDecision,
 } from "./dictionary-reading";
 import { MAX_WINDOW_CONCURRENCY } from "./extract-mentions";
+import { stripReadingHonorific } from "./reading-honorifics";
 import { sanitizeReading } from "./sanitize-mention";
 import { defaultReadingModel, defaultReadingReasoningEffort } from "./transcript-model";
 
@@ -139,6 +140,11 @@ function unresolvedDecision(name: string): DictionaryReadingDecision {
   return { name, status: "unresolved", reading: null, reason: "unknown" };
 }
 
+function readingStem(name: string): string {
+  const stem = stripReadingHonorific(name);
+  return stem.length > 0 ? stem : name;
+}
+
 /**
  * 人物名の読みを、辞書段のあと名前 40 件ずつの構造化出力で推定する。
  * 辞書で全部決まったときは LLM を呼ばない。並列数は窓抽出と同じ 4。
@@ -180,9 +186,21 @@ export async function estimatePersonNameReadings(
     }
     pending.push(decision.name);
   }
+  const originalsByStem = new Map<string, string[]>();
+  const stems: string[] = [];
+  for (const name of pending) {
+    const stem = readingStem(name);
+    const originals = originalsByStem.get(stem);
+    if (originals) {
+      originals.push(name);
+      continue;
+    }
+    originalsByStem.set(stem, [name]);
+    stems.push(stem);
+  }
   const failedNames: string[] = [];
   const batchSize = options?.batchSize ?? READING_BATCH_SIZE;
-  const groups = pending.length > 0 ? batchesOf(pending, Math.max(1, batchSize)) : [];
+  const groups = stems.length > 0 ? batchesOf(stems, Math.max(1, batchSize)) : [];
   if (groups.length > 0) {
     const concurrency = Math.min(
       options?.concurrency ?? MAX_WINDOW_CONCURRENCY,
@@ -204,19 +222,22 @@ export async function estimatePersonNameReadings(
     });
     for (const batch of settled) {
       if (batch.failed) {
-        failedNames.push(...batch.group);
+        for (const stem of batch.group) failedNames.push(...(originalsByStem.get(stem) ?? [stem]));
         continue;
       }
       const accepted = new Set(batch.group);
-      for (const name of batch.group) readings[name] = null;
+      for (const stem of batch.group) {
+        for (const name of originalsByStem.get(stem) ?? [stem]) readings[name] = null;
+      }
       for (const item of batch.parsed) {
         if (!accepted.has(item.name)) continue;
-        readings[item.name] = sanitizeReading(item.reading);
+        const reading = sanitizeReading(item.reading);
+        for (const name of originalsByStem.get(item.name) ?? []) readings[name] = reading;
       }
     }
   }
   console.log(
-    `[transcript-coref] reading estimation: names=${unique.length} stage1=${unique.length - pending.length} llmNames=${pending.length} batches=${groups.length} elapsedMs=${Date.now() - started} failed=${failedNames.length}`,
+    `[transcript-coref] reading estimation: names=${unique.length} stage1=${unique.length - pending.length} llmNames=${stems.length} batches=${groups.length} elapsedMs=${Date.now() - started} failed=${failedNames.length}`,
   );
   return { readings, failedNames };
 }

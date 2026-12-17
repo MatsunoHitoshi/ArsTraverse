@@ -115,6 +115,25 @@ describe("estimatePersonNameReadings", () => {
     });
   });
 
+  it("strips honorifics before estimation and sends the stem once", async () => {
+    const seen: string[][] = [];
+    const result = await estimatePersonNameReadings(["大学さん", "やまだくん", "山田さん", "山田", "さん"], {
+      callModel: async (names) => {
+        seen.push([...names]);
+        return names.map((name) => ({ name, reading: "やまだ" }));
+      },
+    });
+    expect(seen).toEqual([["山田"]]);
+    expect(result.failedNames).toEqual([]);
+    expect(result.readings).toEqual({
+      大学さん: "だいがく",
+      やまだくん: "やまだ",
+      山田さん: "やまだ",
+      山田: "やまだ",
+      さん: "さん",
+    });
+  });
+
   it("keeps stage 1 readings when the model batch fails", async () => {
     const result = await estimatePersonNameReadings(["大学", "山田"], {
       batchSize: 1,

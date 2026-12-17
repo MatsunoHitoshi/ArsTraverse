@@ -56,7 +56,36 @@ describe("resolveDictionaryReadings", () => {
 
     const allNames = await resolveDictionaryReadings(["山田太郎"], { acceptPersonName: true });
     expect(allNames).toEqual([
-      { name: "山田太郎", status: "resolved", reading: "やまだたろう", reason: "dictionary" },
+      { name: "山田太郎", status: "unresolved", reading: null, reason: "kanji_compound" },
+    ]);
+  });
+
+  it("keeps a one-token compound reading and defers a split kanji compound", async () => {
+    const decisions = await resolveDictionaryReadings(["大人", "手紙", "一人", "大学さん"]);
+    expect(decisions).toEqual([
+      { name: "大人", status: "resolved", reading: "おとな", reason: "dictionary" },
+      { name: "手紙", status: "resolved", reading: "てがみ", reason: "dictionary" },
+      { name: "一人", status: "unresolved", reading: null, reason: "kanji_compound" },
+      { name: "大学さん", status: "resolved", reading: "だいがく", reason: "dictionary" },
+    ]);
+  });
+
+  it("does not concatenate consecutive kanji tokens when a single token is absent", async () => {
+    const split = await resolveDictionaryReadings(["花火"], {
+      tokenize: () => [
+        token({ surface_form: "花", reading: "ハナ" }),
+        token({ surface_form: "火", reading: "ヒ" }),
+      ],
+    });
+    expect(split).toEqual([
+      { name: "花火", status: "unresolved", reading: null, reason: "kanji_compound" },
+    ]);
+
+    const whole = await resolveDictionaryReadings(["花火"], {
+      tokenize: () => [token({ surface_form: "花火", reading: "ハナビ" })],
+    });
+    expect(whole).toEqual([
+      { name: "花火", status: "resolved", reading: "はなび", reason: "dictionary" },
     ]);
   });
 
