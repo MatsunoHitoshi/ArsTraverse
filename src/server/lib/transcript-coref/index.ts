@@ -131,7 +131,12 @@ export type {
 
 export { estimatePersonNameReadings } from "./estimate-readings";
 export { createOpenAIWindowCaller } from "./openai-window-caller";
-export { overlayPlainTextGraph, unavailablePlainTextOverlay } from "./overlay-plaintext";
+export {
+  SPEAKER_UNCONFIRMED_ASSIGNMENT,
+  SPEAKER_UNCONFIRMED_PROPERTY,
+  overlayPlainTextGraph,
+  unavailablePlainTextOverlay,
+} from "./overlay-plaintext";
 export type { PlainTextOverlay, PlainTextOverlayReason } from "./overlay-plaintext";
 export { runResolveTranscriptMentions } from "./resolve-transcript-mentions";
 export type { ResolveTranscriptMentionsResult } from "./resolve-transcript-mentions";

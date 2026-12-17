@@ -10,6 +10,7 @@ import {
   collapseLongVowels,
   isListedReferringExpression,
   isPartialNameMatch,
+  isPluralPronoun,
   normalizeName,
   normalizePronounToken,
   readingEditDistance,
@@ -31,6 +32,15 @@ import type {
 } from "./schema";
 import { CorefGraphNodeSchema, CorefGraphRelationshipSchema, PlainTextGraphSchema } from "./schema";
 
+/**
+ * 話者 ID から推定した関係だけに付く印。
+ * `properties.unconfirmed`（`SPEAKER_UNCONFIRMED_PROPERTY`）の値が `speaker_unconfirmed`。
+ * 言及で付けた関係には、このプロパティを付けない。
+ * グラフの properties は文字列マップ（`CorefGraphRelationship` と `RelationshipTypeForFrontend`）なので、値も文字列。
+ */
+export const SPEAKER_UNCONFIRMED_PROPERTY = "unconfirmed";
+export const SPEAKER_UNCONFIRMED_ASSIGNMENT = "speaker_unconfirmed";
+
 export const PLAIN_TEXT_OVERLAY_REASONS = [
   "name_match",
   "reading_match",
@@ -38,6 +48,7 @@ export const PLAIN_TEXT_OVERLAY_REASONS = [
   "speaker",
   "listener",
   "known_entity",
+  SPEAKER_UNCONFIRMED_ASSIGNMENT,
 ] as const;
 
 export const PlainTextOverlayMappingSchema = z.object({
@@ -140,6 +151,8 @@ type MapDecision = {
   matchedKey: string;
   reading?: string;
   relationIds?: string[];
+  /** 話者 ID から推定した関係。言及で付けた関係は含めない。 */
+  unconfirmedRelationIds?: string[];
 };
 
 type SplitDecision = {
@@ -439,72 +452,158 @@ function applyPronounSplits(
   }
 }
 
+type PronounSplitContext = {
+  entities: readonly ResolvedEntity[];
+  mentions: readonly Mention[];
+  resolutions: Readonly<Record<string, MentionResolution>>;
+  segments: readonly TranscriptSegment[];
+  compiled: CompiledAffixConfig;
+};
+
+type PronounRelationGroup = {
+  entityId: string;
+  relationIds: string[];
+  mentions: Mention[];
+  segmentIds: string[];
+  unconfirmed: boolean;
+};
+
 function splitPronounNode(
   node: PlainNode,
   relationships: readonly PlainRelationship[],
-  ctx: {
-    entities: readonly ResolvedEntity[];
-    mentions: readonly Mention[];
-    resolutions: Readonly<Record<string, MentionResolution>>;
-    segments: readonly TranscriptSegment[];
-    compiled: CompiledAffixConfig;
-  },
+  ctx: PronounSplitContext,
 ): { parts: MapDecision[]; unassignedRelationIds: string[] } | null {
   const touching = relationships.filter(
     (relation) => relation.sourceId === node.id || relation.targetId === node.id,
   );
   if (touching.length === 0) return null;
   const token = normalizePronounToken(node.name);
-  const grouped = new Map<string, { relationIds: string[]; mentions: Mention[] }>();
+  const grouped = new Map<string, PronounRelationGroup>();
   const unassignedRelationIds: string[] = [];
   for (const relation of touching) {
-    const segmentId = segmentIdForRelation(relation, ctx.segments);
-    const mentions = segmentId
-      ? ctx.mentions.filter(
-          (mention) =>
-            mention.segmentId === segmentId && normalizePronounToken(mention.surface) === token,
-        )
-      : [];
-    const entityIds = unique(
-      mentions
-        .map((mention) => resolvedEntityId(ctx.resolutions[mention.mentionId]))
-        .filter((entityId): entityId is string => entityId !== null),
-    );
-    if (!segmentId || entityIds.length !== 1) {
+    const assigned = assignPronounRelation(relation, token, ctx);
+    if (!assigned) {
       unassignedRelationIds.push(relation.id);
       continue;
     }
-    const entityId = entityIds[0];
-    if (!entityId || !ctx.entities.some((item) => item.entityId === entityId)) {
-      unassignedRelationIds.push(relation.id);
-      continue;
-    }
-    const group = grouped.get(entityId) ?? { relationIds: [], mentions: [] };
+    const key = `${assigned.unconfirmed ? "1" : "0"}\u0000${assigned.entityId}`;
+    const group = grouped.get(key) ?? {
+      entityId: assigned.entityId,
+      relationIds: [],
+      mentions: [],
+      segmentIds: [],
+      unconfirmed: assigned.unconfirmed,
+    };
     group.relationIds.push(relation.id);
-    for (const mention of mentions) {
+    if (assigned.segmentId) group.segmentIds.push(assigned.segmentId);
+    for (const mention of assigned.mentions) {
       if (!group.mentions.some((item) => item.mentionId === mention.mentionId)) group.mentions.push(mention);
     }
-    grouped.set(entityId, group);
+    grouped.set(key, group);
   }
   const parts: MapDecision[] = [];
-  for (const [entityId, group] of grouped) {
-    const entity = ctx.entities.find((item) => item.entityId === entityId);
+  for (const group of grouped.values()) {
+    const entity = ctx.entities.find((item) => item.entityId === group.entityId);
     const sample = group.mentions[0];
-    if (!entity || !sample) {
+    if (!entity || (!group.unconfirmed && !sample)) {
+      unassignedRelationIds.push(...group.relationIds);
+      continue;
+    }
+    const mentionIds = group.mentions.map((mention) => mention.mentionId);
+    const segmentIds = unique(
+      group.unconfirmed ? group.segmentIds : group.mentions.map((mention) => mention.segmentId),
+    );
+    if (group.unconfirmed) {
+      parts.push({
+        kind: "map",
+        entity,
+        reason: SPEAKER_UNCONFIRMED_ASSIGNMENT,
+        mentionIds,
+        segmentIds,
+        matchedKey: token,
+        relationIds: group.relationIds,
+        unconfirmedRelationIds: group.relationIds,
+      });
+      continue;
+    }
+    if (!sample) {
       unassignedRelationIds.push(...group.relationIds);
       continue;
     }
     parts.push({
       kind: "map",
       entity,
-      reason: pronounReason(sample, entityId, ctx.compiled),
-      mentionIds: group.mentions.map((mention) => mention.mentionId),
-      segmentIds: unique(group.mentions.map((mention) => mention.segmentId)),
+      reason: pronounReason(sample, group.entityId, ctx.compiled),
+      mentionIds,
+      segmentIds,
       matchedKey: token,
       relationIds: group.relationIds,
     });
   }
   return parts.length > 0 ? { parts, unassignedRelationIds } : null;
+}
+
+/**
+ * 同じ表記の言及が一つに解決するときは、その実体を優先する。
+ * 言及が無く、ノードがはっきりした単数の一人称で、発話の話者実体が一つに決まるときだけ話者 ID へ推定する。
+ */
+function assignPronounRelation(
+  relation: PlainRelationship,
+  token: string,
+  ctx: PronounSplitContext,
+): { entityId: string; mentions: Mention[]; segmentId?: string; unconfirmed: boolean } | null {
+  const segmentId = segmentIdForRelation(relation, ctx.segments);
+  const mentions = segmentId
+    ? ctx.mentions.filter(
+        (mention) => mention.segmentId === segmentId && normalizePronounToken(mention.surface) === token,
+      )
+    : [];
+  if (mentions.length > 0) {
+    const entityIds = unique(
+      mentions
+        .map((mention) => resolvedEntityId(ctx.resolutions[mention.mentionId]))
+        .filter((entityId): entityId is string => entityId !== null),
+    );
+    const entityId = entityIds.length === 1 ? entityIds[0] : undefined;
+    if (!segmentId || !entityId || !ctx.entities.some((item) => item.entityId === entityId)) return null;
+    return { entityId, mentions, segmentId, unconfirmed: false };
+  }
+  if (!segmentId || !isClearSingularFirstPerson(token, ctx.compiled)) return null;
+  const segment = ctx.segments.find((item) => item.segmentId === segmentId);
+  const speakerId = segment?.speakerId.trim() ?? "";
+  if (speakerId.length === 0) return null;
+  const entity = speakerEntityFor(speakerId, ctx.entities);
+  if (!entity) return null;
+  return { entityId: entity.entityId, mentions: [], segmentId, unconfirmed: true };
+}
+
+function isClearSingularFirstPerson(token: string, compiled: CompiledAffixConfig): boolean {
+  if (!compiled.singularFirstPerson.has(token)) return false;
+  if (isPluralPronoun({ surface: token }, "first", compiled)) return false;
+  if (
+    compiled.secondPerson.has(token) ||
+    compiled.pluralSecondPerson.has(token) ||
+    compiled.thirdPerson.has(token) ||
+    compiled.deixis.has(token)
+  ) {
+    return false;
+  }
+  for (const suffix of compiled.pluralSuffixes) {
+    if (suffix.length === 0 || token.length <= suffix.length || !token.endsWith(suffix)) continue;
+    const stem = token.slice(0, token.length - suffix.length);
+    if (compiled.firstPerson.has(stem) || compiled.singularFirstPerson.has(stem)) return false;
+  }
+  return true;
+}
+
+function speakerEntityFor(speakerId: string, entities: readonly ResolvedEntity[]): ResolvedEntity | null {
+  const canonicalId = speakerEntityId(speakerId);
+  const matched = entities.filter(
+    (entity) => entity.speakerIds.includes(speakerId) || entity.entityId === canonicalId,
+  );
+  const entityIds = unique(matched.map((entity) => entity.entityId));
+  if (entityIds.length !== 1) return null;
+  return matched.find((entity) => entity.entityId === entityIds[0]) ?? null;
 }
 
 function segmentIdForRelation(
@@ -951,6 +1050,7 @@ function linkRelations(
   const seen = new Set<string>();
   const selfIds: string[] = [];
   const dedupedRelationIds: string[] = [];
+  const unconfirmed = unconfirmedRelationIds(decisions);
   const ordered = [...relationships].sort((a, b) => compareText(a.id, b.id));
   for (const relation of ordered) {
     const sourceId = endpointId(relation.sourceId, relation.id, decisions);
@@ -965,12 +1065,14 @@ function linkRelations(
       continue;
     }
     seen.add(key);
+    const properties = stringProperties(relation.properties);
+    if (unconfirmed.has(relation.id)) properties[SPEAKER_UNCONFIRMED_PROPERTY] = SPEAKER_UNCONFIRMED_ASSIGNMENT;
     kept.push({
       id: relation.id,
       type: relation.type,
       sourceId,
       targetId,
-      properties: stringProperties(relation.properties),
+      properties,
     });
   }
   const warnings =
@@ -986,6 +1088,20 @@ function linkRelations(
           },
         ];
   return { relationships: kept, warnings, dedupedRelationIds };
+}
+
+function unconfirmedRelationIds(decisions: ReadonlyMap<string, Decision>): Set<string> {
+  const ids = new Set<string>();
+  for (const decision of decisions.values()) {
+    if (decision.kind === "map") {
+      for (const id of decision.unconfirmedRelationIds ?? []) ids.add(id);
+    } else if (decision.kind === "split") {
+      for (const part of decision.parts) {
+        for (const id of part.unconfirmedRelationIds ?? []) ids.add(id);
+      }
+    }
+  }
+  return ids;
 }
 
 function endpointId(
