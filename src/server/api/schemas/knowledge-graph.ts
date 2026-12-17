@@ -55,6 +55,7 @@ export const GraphDocumentFrontendSchema = z.object({
       name: z.string(),
       label: z.string(),
       properties: z.record(
+        z.string(),
         z.union([z.string(), z.number(), z.boolean(), z.null()]),
       ),
       topicSpaceId: z.string().optional(),
@@ -66,6 +67,7 @@ export const GraphDocumentFrontendSchema = z.object({
       id: z.string(),
       type: z.string(),
       properties: z.record(
+        z.string(),
         z.union([z.string(), z.number(), z.boolean(), z.null()]),
       ),
       sourceId: z.string(),
@@ -80,7 +82,7 @@ export const CuratorialContextSchema = z
   .object({
     stance: z.string().optional(),
     extractionRules: z
-      .union([z.record(z.unknown()), z.array(z.unknown())])
+      .union([z.record(z.string(), z.unknown()), z.array(z.unknown())])
       .optional(),
     negativeArchive: z.array(z.string()).optional(),
   })
@@ -129,7 +131,9 @@ export const LayoutInstructionSchema: z.ZodType<LayoutInstruction> = z.object({
         .object({
           type: z.enum(["timeline", "category_separation", "linear", "none"]),
           attribute: z.string().optional(),
-          groups: z.record(z.union([z.string(), z.number()])).optional(),
+          groups: z
+            .record(z.string(), z.union([z.string(), z.number()]))
+            .optional(),
           strength: z.number().optional(),
         })
         .optional(),
@@ -137,7 +141,9 @@ export const LayoutInstructionSchema: z.ZodType<LayoutInstruction> = z.object({
         .object({
           type: z.enum(["timeline", "category_separation", "linear", "none"]),
           attribute: z.string().optional(),
-          groups: z.record(z.union([z.string(), z.number()])).optional(),
+          groups: z
+            .record(z.string(), z.union([z.string(), z.number()]))
+            .optional(),
           strength: z.number().optional(),
         })
         .optional(),
@@ -215,7 +221,7 @@ export const PreparedCommunitySchema = z.object({
         id: z.string(),
         name: z.string(),
         label: z.string(),
-        properties: z.record(z.any()),
+        properties: z.record(z.string(), z.any()),
       }),
     )
     .optional(),
@@ -227,7 +233,7 @@ export const PreparedCommunitySchema = z.object({
         targetId: z.string(),
         targetName: z.string(),
         type: z.string(),
-        properties: z.record(z.any()).optional(),
+        properties: z.record(z.string(), z.any()).optional(),
       }),
     )
     .optional(),
@@ -320,7 +326,7 @@ export const GetRelatedNodesInputSchema = z.object({
 
 export const DocumentSchema = z.object({
   pageContent: z.string(),
-  metadata: z.record(z.any()),
+  metadata: z.record(z.string(), z.any()),
 });
 
 export const ExtractPhase1InputSchema = z.object({
@@ -334,7 +340,7 @@ export const NodeInputSchema = z.object({
   id: z.string(),
   name: z.string(),
   label: z.string(),
-  properties: z.record(z.string()),
+  properties: z.record(z.string(), z.string()),
 });
 
 export const ExtractPhase2InputSchema = ExtractPhase1InputSchema.extend({
@@ -346,7 +352,7 @@ export const RelationshipInputSchema = z.object({
   sourceId: z.string(),
   targetId: z.string(),
   type: z.string(),
-  properties: z.record(z.string()),
+  properties: z.record(z.string(), z.string()),
 });
 
 export const FinalizeGraphInputSchema = z.object({
