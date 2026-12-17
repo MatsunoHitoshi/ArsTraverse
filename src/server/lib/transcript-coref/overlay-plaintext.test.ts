@@ -105,11 +105,11 @@ describe("overlayPlainTextGraph", () => {
     const person = entity({
       entityId: "entity:speaker:s1",
       name: "青木",
-      reading: "おおつき",
+      reading: "おおさか",
     });
     const folded = run({
       entities: [person],
-      graph: { nodes: [{ id: "n1", name: "おつきさん", label: "Person" }], relationships: [] },
+      graph: { nodes: [{ id: "n1", name: "おさかさん", label: "Person" }], relationships: [] },
     });
     expect(folded.mappings[0]).toMatchObject({
       entityId: person.entityId,
@@ -117,10 +117,10 @@ describe("overlayPlainTextGraph", () => {
     });
     const kanji = run({
       entities: [person],
-      graph: { nodes: [{ id: "n1", name: "大月", label: "Person" }], relationships: [] },
+      graph: { nodes: [{ id: "n1", name: "大阪", label: "Person" }], relationships: [] },
     });
     expect(kanji.mappings).toEqual([]);
-    expect(kanji.unmatched.map((item) => item.name)).toEqual(["大月"]);
+    expect(kanji.unmatched.map((item) => item.name)).toEqual(["大阪"]);
   });
 
   it("keeps an ambiguous name as pending with both candidates", () => {
@@ -276,21 +276,21 @@ describe("overlayPlainTextGraph", () => {
     const known = entity({
       entityId: "entity:known:Person:あおき",
       name: "青木",
-      reading: "おおつきひでお",
+      reading: "やまだたろう",
     });
     const fromProperty = run({
       entities: [known],
       graph: {
-        nodes: [{ id: "n1", name: "大月さん", label: "Person", properties: { reading: "おおつき" } }],
+        nodes: [{ id: "n1", name: "山田さん", label: "Person", properties: { reading: "やまだ" } }],
         relationships: [],
       },
     });
     expect(fromProperty.mappings[0]).toMatchObject({
       entityId: known.entityId,
       reason: "reading_match",
-      reading: "おおつき",
+      reading: "やまだ",
     });
-    expect(fromProperty.sourceGraph.nodes[0]?.properties?.reading).toBe("おおつき");
+    expect(fromProperty.sourceGraph.nodes[0]?.properties?.reading).toBe("やまだ");
 
     const fromMention = run({
       entities: [known],
@@ -298,29 +298,29 @@ describe("overlayPlainTextGraph", () => {
         mention({
           mentionId: "m1",
           segmentId: "seg",
-          surface: "大月さん",
+          surface: "山田さん",
           kind: "name",
-          reading: "おおつき",
+          reading: "やまだ",
         }),
       ],
       resolutions: { m1: resolved(known.entityId) },
-      segments: [segment("seg", "s1", "大月さん", 0, 1000)],
-      graph: { nodes: [{ id: "n1", name: "大月さん", label: "Person" }], relationships: [] },
+      segments: [segment("seg", "s1", "山田さん", 0, 1000)],
+      graph: { nodes: [{ id: "n1", name: "山田さん", label: "Person" }], relationships: [] },
     });
-    expect(fromMention.mappings[0]).toMatchObject({ reason: "reading_match", reading: "おおつき" });
-    expect(fromMention.sourceGraph.nodes[0]?.properties?.reading).toBe("おおつき");
+    expect(fromMention.mappings[0]).toMatchObject({ reason: "reading_match", reading: "やまだ" });
+    expect(fromMention.sourceGraph.nodes[0]?.properties?.reading).toBe("やまだ");
   });
 
   it("keeps an edit-distance reading as a pending candidate", () => {
     const known = entity({
       entityId: "entity:known:Person:あおき",
       name: "青木",
-      reading: "おおつきひでお",
+      reading: "やまだたろう",
     });
     const result = run({
       entities: [known],
       graph: {
-        nodes: [{ id: "n1", name: "大月さん", label: "Person", properties: { reading: "おおつきひでよ" } }],
+        nodes: [{ id: "n1", name: "山田さん", label: "Person", properties: { reading: "やまだたろよ" } }],
         relationships: [],
       },
     });
@@ -334,28 +334,28 @@ describe("overlayPlainTextGraph", () => {
 
   it("maps kanji variants by an exact or partial reading and keeps a one-edit reading pending", () => {
     const known = entity({
-      entityId: "entity:known:Person:おおつき",
-      name: "大槻秀夫",
-      reading: "おおつきひでお",
+      entityId: "entity:known:Person:さとう",
+      name: "佐藤太郎",
+      reading: "さとうたろう",
     });
     const exact = run({
       entities: [known],
       graph: {
         nodes: [
-          { id: "n-otsuki", name: "大月", label: "Person", properties: { reading: "おつき" } },
-          { id: "n-tsuchi", name: "土月", label: "Person", properties: { reading: "おつき" } },
+          { id: "n-yamada", name: "山田", label: "Person", properties: { reading: "さとう" } },
+          { id: "n-yamamoto", name: "山本", label: "Person", properties: { reading: "さとう" } },
         ],
         relationships: [],
       },
     });
-    expect(exact.mappings.map((mapping) => mapping.plainNodeId).sort()).toEqual(["n-otsuki", "n-tsuchi"]);
+    expect(exact.mappings.map((mapping) => mapping.plainNodeId).sort()).toEqual(["n-yamada", "n-yamamoto"]);
     expect(exact.mappings.every((mapping) => mapping.reason === "reading_match")).toBe(true);
     expect(exact.pending).toEqual([]);
 
     const near = run({
       entities: [known],
       graph: {
-        nodes: [{ id: "n-near", name: "大月", label: "Person", properties: { reading: "おつきひでよ" } }],
+        nodes: [{ id: "n-near", name: "山田", label: "Person", properties: { reading: "さとうたろよ" } }],
         relationships: [],
       },
     });
@@ -364,8 +364,8 @@ describe("overlayPlainTextGraph", () => {
   });
 
   it("records why utterance evidence was rejected and accepts a quote that differs by punctuation", () => {
-    const segments = [segment("seg", "s1", "僕は、大槻です。", 1200, 2000)];
-    const person = { id: "n1", name: "大槻", label: "Person" };
+    const segments = [segment("seg", "s1", "僕は、山田です。", 1200, 2000)];
+    const person = { id: "n1", name: "山田", label: "Person" };
     const place = { id: "n2", name: "研究室", label: "Place" };
     const result = run({
       segments,
@@ -378,7 +378,7 @@ describe("overlayPlainTextGraph", () => {
             type: "AT",
             sourceId: "n1",
             targetId: "n2",
-            properties: { segmentId: "missing", quote: "大槻" },
+            properties: { segmentId: "missing", quote: "山田" },
           },
           { id: "r-no-quote", type: "AT", sourceId: "n1", targetId: "n2", properties: { segmentId: "seg" } },
           {
@@ -393,7 +393,7 @@ describe("overlayPlainTextGraph", () => {
             type: "AT",
             sourceId: "n1",
             targetId: "n2",
-            properties: { segmentId: "seg", quote: "僕は大槻です" },
+            properties: { segmentId: "seg", quote: "僕は山田です" },
           },
         ],
       },
@@ -411,7 +411,7 @@ describe("overlayPlainTextGraph", () => {
     expect(warning?.reasons?.reduce((sum, item) => sum + item.count, 0)).toBe(warning?.count);
     expect(result.sourceGraph.relationships.find((relation) => relation.id === "r-loose")?.properties).toMatchObject({
       segmentId: "seg",
-      quote: "僕は、大槻です",
+      quote: "僕は、山田です",
       startMs: 1200,
     });
   });
@@ -641,27 +641,27 @@ describe("overlay reapplication", () => {
     });
     const input = ExtractKGFromTranscriptInputSchema.parse({
       speakers: [{ speakerId: "s", displayName: "司会" }],
-      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "大月さん" }],
-      knownEntities: [{ name: "青木", label: "Person", reading: "おおつきひでお" }],
+      segments: [{ segmentId: "seg", speakerId: "s", startMs: 0, endMs: 10, text: "山田さん" }],
+      knownEntities: [{ name: "青木", label: "Person", reading: "やまだたろう" }],
       options: { overlayPlainText: true },
     });
     const extracted = await runExtractKGFromTranscript(input, {
       callModel,
       extractPlainText: async () => ({
-        nodes: [{ id: "n1", name: "大月さん", label: "Person" }],
+        nodes: [{ id: "n1", name: "山田さん", label: "Person" }],
         relationships: [],
       }),
       estimateReadings: async () => {
         estimates += 1;
-        return { readings: { "大月さん": "おおつき" }, failedNames: [] };
+        return { readings: { "山田さん": "やまだ" }, failedNames: [] };
       },
     });
     expect(estimates).toBe(1);
     expect(extracted.plainTextOverlay?.mappings[0]).toMatchObject({
       reason: "reading_match",
-      reading: "おおつき",
+      reading: "やまだ",
     });
-    expect(extracted.plainTextOverlay?.sourceGraph.nodes[0]?.properties?.reading).toBe("おおつき");
+    expect(extracted.plainTextOverlay?.sourceGraph.nodes[0]?.properties?.reading).toBe("やまだ");
 
     const again = runResolveTranscriptMentions({
       extraction: extracted.extraction,

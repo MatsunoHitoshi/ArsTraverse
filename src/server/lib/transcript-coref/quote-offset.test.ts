@@ -45,11 +45,11 @@ describe("findQuoteOffset", () => {
   });
 
   it("leaves exact matching unchanged and strips spaces and punctuation only in the loose finder", () => {
-    const text = "僕は、大槻です。";
-    expect(findQuoteOffset(text, "僕は大槻です")).toBeNull();
-    const loose = findQuoteOffsetLoose(text, "僕は大槻です");
+    const text = "僕は、山田です。";
+    expect(findQuoteOffset(text, "僕は山田です")).toBeNull();
+    const loose = findQuoteOffsetLoose(text, "僕は山田です");
     expect(loose).not.toBeNull();
-    expect(text.slice(loose?.startOffset, loose?.endOffset)).toBe("僕は、大槻です");
+    expect(text.slice(loose?.startOffset, loose?.endOffset)).toBe("僕は、山田です");
     expect(findQuoteOffsetLoose(text, "存在しない")).toBeNull();
   });
 });
