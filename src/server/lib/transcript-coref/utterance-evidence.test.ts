@@ -211,6 +211,40 @@ describe("applyUtteranceEvidence", () => {
     });
   });
 
+  it("matches a quote that spans four consecutive segments from the named start", () => {
+    const four = [
+      { segmentId: "s0", text: "alpha", startMs: 0 },
+      { segmentId: "s1", text: "bravo", startMs: 1000 },
+      { segmentId: "s2", text: "charlie", startMs: 2000 },
+      { segmentId: "s3", text: "delta", startMs: 3000 },
+    ];
+    const result = run([relation("r", { segmentId: "s0", quote: "alpha bravo charlie delta" })], four);
+    expect(propertiesOf(result, "r")).toEqual({
+      segmentId: "s0",
+      quote: "alpha\nbravo\ncharlie\ndelta",
+      startMs: 0,
+      evidenceReasons: "concatenated_segments",
+    });
+    expect(result.warning).toBeUndefined();
+
+    const again = run(
+      [
+        relation("r", {
+          segmentId: "s0",
+          quote: "alpha\nbravo\ncharlie\ndelta",
+          startMs: 0,
+          evidenceReasons: "concatenated_segments",
+        }),
+      ],
+      four,
+    );
+    expect(propertiesOf(again, "r")).toMatchObject({
+      segmentId: "s0",
+      quote: "alpha\nbravo\ncharlie\ndelta",
+      startMs: 0,
+    });
+  });
+
   it("does not join segments that are not consecutive", () => {
     const result = run([relation("r", { segmentId: "s1", quote: "leftright" })], [
       { segmentId: "s0", text: "left", startMs: 0 },

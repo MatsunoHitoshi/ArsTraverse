@@ -14,6 +14,7 @@ import {
   isPartialNameMatch,
   isPluralPronoun,
   normalizeName,
+  normalizePronounToken,
   readingEditDistance,
   toNameTokens,
   toReadingKey,
@@ -490,6 +491,10 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
         resolutions.set(mention.mentionId, unresolved("reflexive_suspected", candidate));
         continue;
       }
+      if (isJibunMention(mention)) {
+        resolutions.set(mention.mentionId, unresolved("reflexive_pronoun", candidate));
+        continue;
+      }
       if (
         mention.extractorConfidence !== undefined &&
         mention.extractorConfidence < SPEAKER_LINK_CONFIDENCE_THRESHOLD
@@ -821,6 +826,13 @@ export function knownEntityId(label: string, nameKey: string): string {
 
 export function nameEntityId(label: string, nameKey: string): string {
   return `entity:name:${label}:${nameKey}`;
+}
+
+/** 「自分」は再帰用法があり得るので、抽出フラグの有無にかかわらず話者へ自動確定しない。 */
+function isJibunMention(mention: Mention): boolean {
+  if (normalizePronounToken(mention.surface) === "自分") return true;
+  const normalized = mention.normalizedForm?.trim();
+  return normalized !== undefined && normalized.length > 0 && normalizePronounToken(normalized) === "自分";
 }
 
 function unresolved(reason: string, candidates?: EntityCandidate[]): MentionResolution {

@@ -18,6 +18,7 @@ import {
   toReadingKey,
   isHiraganaKey,
 } from "./normalize-name";
+import { findQuoteOffsetLoose } from "./quote-offset";
 import { sanitizeReading } from "./sanitize-mention";
 import { applyUtteranceEvidence } from "./utterance-evidence";
 import { knownEntityId, speakerEntityId } from "./resolve-mentions";
@@ -190,8 +191,14 @@ export function overlayPlainTextGraph(args: {
   const evidence = applyUtteranceEvidence(args.plainTextGraph, args.segments, {
     stripSegmentMarkers: args.stripSegmentMarkers,
   });
-  const plainTextGraph = withNodeReadings(
+  const evidencedGraph = preserveValidatedUtteranceEvidence(
+    args.plainTextGraph,
     evidence.graph,
+    args.segments,
+  );
+  const evidenceWarning = remainingEvidenceWarning(evidence.warning, evidencedGraph);
+  const plainTextGraph = withNodeReadings(
+    evidencedGraph,
     args.mentions,
     args.estimatedReadings ?? {},
     compiled,
@@ -235,7 +242,7 @@ export function overlayPlainTextGraph(args: {
     mappings,
     pending,
     unmatched,
-    warnings: [...linked.warnings, ...(evidence.warning ? [evidence.warning] : [])],
+    warnings: [...linked.warnings, ...(evidenceWarning ? [evidenceWarning] : [])],
     dedupedRelationIds: linked.dedupedRelationIds,
     sourceGraph: copyPlainTextGraph(plainTextGraph),
   };
@@ -364,6 +371,7 @@ function resolveReading(
       exact.push(entity);
       continue;
     }
+    if (!readingLabelsCompatible(node, entity)) continue;
     if (keys.parts.includes(full) || keys.fulls.some((key) => isReadingAffix(full, key))) {
       parts.push(entity);
       continue;
@@ -406,6 +414,120 @@ function entityReadingProfiles(
 function isReadingAffix(part: string, full: string): boolean {
   if (part.length < 2 || full.length < part.length + 2) return false;
   return full.startsWith(part) || full.endsWith(part);
+}
+
+/** 読みの前方一致は同じ型のノード同士に限る。Person と Place / Organization は結ばない。 */
+function readingLabelsCompatible(node: PlainNode, entity: ResolvedEntity): boolean {
+  const nodeType = (node.label ?? node.type)?.normalize("NFKC").trim().toLowerCase() ?? "";
+  const entityType = entity.label.normalize("NFKC").trim().toLowerCase();
+  if (nodeType.length === 0 || entityType.length === 0) return true;
+  return nodeType === entityType;
+}
+
+/**
+ * 再計算で、すでに照合済みの発話根拠と evidenceReasons を落とさない。
+ * 照合済み quote は指定 segment へそのまま当たるため、付け替え理由が消える。
+ * 複数発話の連結引用は、再照合が外れても保存済み位置がまだ有効なら残す。
+ */
+function preserveValidatedUtteranceEvidence(
+  input: PlainTextGraph,
+  evidenced: PlainTextGraph,
+  segments: readonly TranscriptSegment[],
+): PlainTextGraph {
+  const previous = new Map(input.relationships.map((relation) => [relation.id, relation.properties ?? {}]));
+  return {
+    nodes: evidenced.nodes,
+    relationships: evidenced.relationships.map((relation) => {
+      const before = previous.get(relation.id);
+      if (!before) return relation;
+      const current = relation.properties ?? {};
+      const kept = restoredEvidenceProperties(before, current, segments);
+      if (!kept) return relation;
+      return { ...relation, properties: kept };
+    }),
+  };
+}
+
+function restoredEvidenceProperties(
+  before: Record<string, unknown>,
+  current: Record<string, unknown>,
+  segments: readonly TranscriptSegment[],
+): Record<string, unknown> | null {
+  const previousSegmentId = stringEvidenceProperty(before.segmentId) ?? stringEvidenceProperty(before.segment_id);
+  const previousQuote = typeof before.quote === "string" ? before.quote.trim() : "";
+  const previousStartMs = finiteEvidenceMs(before.startMs ?? before.start_ms);
+  const previousReasons = stringEvidenceProperty(before.evidenceReasons);
+  const currentSegmentId = stringEvidenceProperty(current.segmentId);
+  const currentQuote = typeof current.quote === "string" ? current.quote.trim() : "";
+
+  if (currentSegmentId && currentQuote.length > 0) {
+    if (!previousReasons || stringEvidenceProperty(current.evidenceReasons)) return null;
+    return { ...current, evidenceReasons: previousReasons };
+  }
+
+  if (!previousSegmentId || previousQuote.length === 0 || previousStartMs === null) return null;
+  if (!storedEvidenceHolds(previousSegmentId, previousQuote, previousStartMs, segments)) return null;
+  return {
+    ...current,
+    segmentId: previousSegmentId,
+    quote: previousQuote,
+    startMs: previousStartMs,
+    ...(previousReasons ? { evidenceReasons: previousReasons } : {}),
+  };
+}
+
+function storedEvidenceHolds(
+  segmentId: string,
+  quote: string,
+  startMs: number,
+  segments: readonly TranscriptSegment[],
+): boolean {
+  const index = segments.findIndex((segment) => segment.segmentId === segmentId);
+  const anchor = index >= 0 ? segments[index] : undefined;
+  if (!anchor || anchor.startMs !== startMs) return false;
+  if (findQuoteOffsetLoose(anchor.text, quote)) return true;
+  for (let start = 0; start <= index; start++) {
+    for (let end = Math.max(index, start + 1); end < segments.length; end++) {
+      const joined = segments
+        .slice(start, end + 1)
+        .map((segment) => segment.text)
+        .join("\n");
+      if (findQuoteOffsetLoose(joined, quote)) return true;
+    }
+  }
+  return false;
+}
+
+function stringEvidenceProperty(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function finiteEvidenceMs(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function remainingEvidenceWarning(
+  warning: PlainTextOverlay["warnings"][number] | undefined,
+  graph: PlainTextGraph,
+): PlainTextOverlay["warnings"][number] | undefined {
+  if (!warning) return undefined;
+  const kept = new Set(
+    graph.relationships
+      .filter((relation) => {
+        const properties = relation.properties ?? {};
+        return typeof properties.segmentId === "string" && typeof properties.quote === "string";
+      })
+      .map((relation) => relation.id),
+  );
+  const relationIds = warning.relationIds.filter((id) => !kept.has(id));
+  if (relationIds.length === 0) return undefined;
+  if (relationIds.length === warning.relationIds.length) return warning;
+  return {
+    ...warning,
+    count: relationIds.length,
+    relationIds,
+    detail: `${relationIds.length} relations have no validated utterance position`,
+  };
 }
 
 function applyPronounSplits(

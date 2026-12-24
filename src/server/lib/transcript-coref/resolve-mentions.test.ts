@@ -839,7 +839,7 @@ describe("resolveMentions plural pronouns and speaker known entities", () => {
   const speakers = [speaker("s1", "山田"), speaker("s2", "田中")];
   const segments = [segment("seg1", "s1", "自分たちはあなたたちを待っている")];
 
-  it("keeps plural first and second person unresolved and still links singular 自分", () => {
+  it("keeps plural first and second person unresolved and does not link singular 自分", () => {
     const plural = run({
       speakers,
       segments,
@@ -891,13 +891,50 @@ describe("resolveMentions plural pronouns and speaker known entities", () => {
       ],
     });
     expect(singular.mentionResolutions.self).toMatchObject({
-      entityId: speakerEntityId("s1"),
-      status: "resolved",
-      method: "speaker_link",
+      entityId: null,
+      status: "unresolved",
+      reason: "reflexive_pronoun",
     });
+    expect(singular.mentionResolutions.self?.candidates?.[0]?.entityId).toBe(speakerEntityId("s1"));
     expect(singular.mentionResolutions.you).toMatchObject({
       entityId: speakerEntityId("s2"),
       status: "resolved",
+    });
+  });
+
+  it("leaves 自分 unresolved even without reflexiveSuspected, and still links 私", () => {
+    const speakers = [speaker("s1", "佐藤")];
+    const held = run({
+      speakers,
+      segments: [segment("seg1", "s1", "自分は佐藤ハウスにいる")],
+      mentions: [
+        mention({
+          mentionId: "self",
+          surface: "自分",
+          kind: "pronoun_1st",
+          reflexiveSuspected: false,
+          extractorConfidence: 0.95,
+        }),
+      ],
+    });
+    expect(held.mentionResolutions.self).toMatchObject({
+      entityId: null,
+      status: "unresolved",
+      reason: "reflexive_pronoun",
+    });
+    expect(held.mentionResolutions.self?.candidates?.[0]?.entityId).toBe(speakerEntityId("s1"));
+    expect(held.graph.nodes.map((node) => node.name)).not.toContain("自分");
+
+    const linked = run({
+      speakers,
+      segments: [segment("seg1", "s1", "私はそう思います")],
+      mentions: [mention({ mentionId: "m1", surface: "私", kind: "pronoun_1st", extractorConfidence: 0.95 })],
+    });
+    expect(linked.mentionResolutions.m1).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      method: "speaker_link",
+      reason: "speaker_first_person",
     });
   });
 
@@ -1099,9 +1136,9 @@ describe("resolveMentions third person, deixis, and same-entity relations", () =
 
   it("drops coreference self-loops and warns on other same-entity relations", () => {
     const speakers = [speaker("s1", "山田"), speaker("s2", "田中")];
-    const segments = [segment("seg1", "s1", "自分は山田です")];
+    const segments = [segment("seg1", "s1", "私は山田です")];
     const mentions = [
-      mention({ mentionId: "self", surface: "自分", kind: "pronoun_1st", extractorConfidence: 0.95 }),
+      mention({ mentionId: "self", surface: "私", kind: "pronoun_1st", extractorConfidence: 0.95 }),
       mention({
         mentionId: "name",
         surface: "山田",
