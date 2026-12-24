@@ -902,6 +902,80 @@ describe("resolveMentions plural pronouns and speaker known entities", () => {
     });
   });
 
+  it("holds particle-attached 自分 and does not treat compound nouns as 自分", () => {
+    const speakers = [speaker("s1", "佐藤")];
+    const heldSurfaces = ["自分が", "自分の", "自分で", "自分でも", "自分の中で", "自分自身"];
+    const held = run({
+      speakers,
+      segments: [segment("seg1", "s1", "自分が自分の考えを自分で自分でも自分の中で自分自身が扱う")],
+      mentions: heldSurfaces.map((surface, index) =>
+        mention({
+          mentionId: `h${index}`,
+          surface,
+          kind: "pronoun_1st",
+          extractorConfidence: 0.95,
+        }),
+      ),
+    });
+    for (const [index, surface] of heldSurfaces.entries()) {
+      expect(held.mentionResolutions[`h${index}`], surface).toMatchObject({
+        entityId: null,
+        status: "unresolved",
+        reason: "reflexive_pronoun",
+      });
+    }
+
+    const compounds = ["自分勝手", "自分史", "自分磨き", "自分流"];
+    const linkedCompounds = run({
+      speakers,
+      segments: [segment("seg1", "s1", "自分勝手と自分史と自分磨きと自分流")],
+      mentions: compounds.map((surface, index) =>
+        mention({
+          mentionId: `c${index}`,
+          surface,
+          kind: "pronoun_1st",
+          extractorConfidence: 0.95,
+        }),
+      ),
+    });
+    for (const [index] of compounds.entries()) {
+      expect(linkedCompounds.mentionResolutions[`c${index}`]).toMatchObject({
+        entityId: speakerEntityId("s1"),
+        status: "resolved",
+        method: "speaker_link",
+      });
+    }
+
+    const others = run({
+      speakers,
+      segments: [segment("seg1", "s1", "私が僕の俺で")],
+      mentions: [
+        mention({ mentionId: "watashi", surface: "私が", kind: "pronoun_1st", extractorConfidence: 0.95 }),
+        mention({ mentionId: "boku", surface: "僕の", kind: "pronoun_1st", extractorConfidence: 0.95 }),
+        mention({ mentionId: "ore", surface: "俺で", kind: "pronoun_1st", extractorConfidence: 0.95 }),
+      ],
+    });
+    expect(others.mentionResolutions.watashi).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      method: "speaker_link",
+    });
+    expect(others.mentionResolutions.boku?.status).toBe("resolved");
+    expect(others.mentionResolutions.ore?.status).toBe("resolved");
+
+    const manual = run({
+      speakers,
+      segments: [segment("seg1", "s1", "自分が決める")],
+      mentions: [mention({ mentionId: "m1", surface: "自分が", kind: "pronoun_1st" })],
+      overrides: { mentionToEntity: { m1: speakerEntityId("s1") } },
+    });
+    expect(manual.mentionResolutions.m1).toMatchObject({
+      entityId: speakerEntityId("s1"),
+      status: "resolved",
+      method: "manual",
+    });
+  });
+
   it("leaves 自分 unresolved even without reflexiveSuspected, and still links 私", () => {
     const speakers = [speaker("s1", "佐藤")];
     const held = run({

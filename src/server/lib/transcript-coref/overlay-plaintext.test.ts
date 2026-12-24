@@ -1076,6 +1076,99 @@ describe("overlay reapplication", () => {
     expect(again.plainTextOverlay?.warnings.filter((warning) => warning.code === "invalid_relation_evidence")).toEqual([]);
   });
 
+  it("keeps segment_marker_stripped when a concatenated quote is resolved again", () => {
+    const segments = [
+      segment("s0", "s-sato", "alpha", 0, 1000),
+      segment("s1", "s-sato", "bravo", 1000, 2000),
+      segment("s2", "s-sato", "charlie", 2000, 3000),
+      segment("s3", "s-sato", "delta", 3000, 4000),
+    ];
+    const source: PlainTextGraph = {
+      nodes: [
+        { id: "n-person", name: "佐藤", label: "Person" },
+        { id: "n-place", name: "地点", label: "Place" },
+      ],
+      relationships: [
+        {
+          id: "r-span",
+          type: "AT",
+          sourceId: "n-person",
+          targetId: "n-place",
+          properties: { segmentId: "s0", quote: "[seg:s0] alpha bravo charlie delta" },
+        },
+      ],
+    };
+    const first = runResolveTranscriptMentions({
+      extraction: { rawMentions: [], rawRelations: [], evidences: [] },
+      speakers: [{ speakerId: "s-sato", displayName: "佐藤" }],
+      segments,
+      plainTextGraph: source,
+    });
+    expect(first.plainTextOverlay?.sourceGraph.relationships[0]?.properties).toMatchObject({
+      segmentId: "s0",
+      quote: "alpha\nbravo\ncharlie\ndelta",
+      evidenceReasons: "segment_marker_stripped,concatenated_segments",
+    });
+
+    const again = runResolveTranscriptMentions({
+      extraction: { rawMentions: [], rawRelations: [], evidences: [] },
+      speakers: [{ speakerId: "s-sato", displayName: "佐藤" }],
+      segments,
+      plainTextGraph: first.plainTextOverlay?.sourceGraph,
+    });
+    expect(again.plainTextOverlay?.sourceGraph.relationships[0]?.properties).toEqual(
+      first.plainTextOverlay?.sourceGraph.relationships[0]?.properties,
+    );
+  });
+
+  it("recomputes a long transcript overlay without dropping a four-segment quote", () => {
+    const segments = Array.from({ length: 1100 }, (_, index) =>
+      segment(`s${index}`, "s-a", `utt${index} body`, index * 10, index * 10 + 9),
+    );
+    segments[40] = segment("s40", "s-a", "alpha", 400, 409);
+    segments[41] = segment("s41", "s-a", "bravo", 410, 419);
+    segments[42] = segment("s42", "s-a", "charlie", 420, 429);
+    segments[43] = segment("s43", "s-a", "delta", 430, 439);
+    const source: PlainTextGraph = {
+      nodes: [
+        { id: "n-person", name: "対象A", label: "Person" },
+        { id: "n-place", name: "対象B", label: "Place" },
+      ],
+      relationships: Array.from({ length: 40 }, (_, index) => ({
+        id: `r${index}`,
+        type: "AT",
+        sourceId: "n-person",
+        targetId: "n-place",
+        properties:
+          index === 0
+            ? { segmentId: "s40", quote: "[seg:s40] alpha bravo charlie delta" }
+            : { segmentId: `s${index + 100}`, quote: `utt${index + 100} body` },
+      })),
+    };
+    const started = Date.now();
+    const first = runResolveTranscriptMentions({
+      extraction: { rawMentions: [], rawRelations: [], evidences: [] },
+      speakers: [{ speakerId: "s-a", displayName: "話者A" }],
+      segments,
+      plainTextGraph: source,
+    });
+    const again = runResolveTranscriptMentions({
+      extraction: { rawMentions: [], rawRelations: [], evidences: [] },
+      speakers: [{ speakerId: "s-a", displayName: "話者A" }],
+      segments,
+      plainTextGraph: first.plainTextOverlay?.sourceGraph,
+    });
+    const elapsed = Date.now() - started;
+    expect(first.plainTextOverlay?.sourceGraph.relationships[0]?.properties).toMatchObject({
+      segmentId: "s40",
+      evidenceReasons: "segment_marker_stripped,concatenated_segments",
+    });
+    expect(again.plainTextOverlay?.sourceGraph.relationships[0]?.properties).toEqual(
+      first.plainTextOverlay?.sourceGraph.relationships[0]?.properties,
+    );
+    expect(elapsed).toBeLessThan(2000);
+  });
+
   it("persists an estimated reading and reuses it without calling the estimator again", async () => {
     let estimates = 0;
     const callModel: TranscriptWindowModelCaller = async () => ({

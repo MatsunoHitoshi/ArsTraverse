@@ -830,9 +830,93 @@ export function nameEntityId(label: string, nameKey: string): string {
 
 /** 「自分」は再帰用法があり得るので、抽出フラグの有無にかかわらず話者へ自動確定しない。 */
 function isJibunMention(mention: Mention): boolean {
-  if (normalizePronounToken(mention.surface) === "自分") return true;
+  if (isJibunToken(mention.surface)) return true;
   const normalized = mention.normalizedForm?.trim();
-  return normalized !== undefined && normalized.length > 0 && normalizePronounToken(normalized) === "自分";
+  return normalized !== undefined && normalized.length > 0 && isJibunToken(normalized);
+}
+
+const JIBUN_PARTICLES = [
+  "から",
+  "まで",
+  "より",
+  "ので",
+  "のに",
+  "ても",
+  "でも",
+  "では",
+  "には",
+  "とは",
+  "へは",
+  "をも",
+  "かも",
+  "しか",
+  "だけ",
+  "ばかり",
+  "くらい",
+  "ぐらい",
+  "ほど",
+  "など",
+  "なんか",
+  "なんて",
+  "って",
+  "とか",
+  "やら",
+  "なり",
+  "だの",
+  "こそ",
+  "さえ",
+  "すら",
+  "かな",
+  "かね",
+  "が",
+  "の",
+  "を",
+  "に",
+  "へ",
+  "と",
+  "で",
+  "は",
+  "も",
+  "や",
+  "か",
+  "ね",
+  "よ",
+  "わ",
+  "ぞ",
+  "ぜ",
+  "さ",
+].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+
+/**
+ * 「自分」「自分自身」と、その後ろに助詞だけが続く形。
+ * 「自分勝手」「自分史」のような複合名詞は含めない。
+ */
+function isJibunToken(raw: string): boolean {
+  const token = normalizePronounToken(raw);
+  if (token === "自分") return true;
+  if (!token.startsWith("自分")) return false;
+  let rest = token.slice("自分".length);
+  if (rest.startsWith("自身")) rest = rest.slice("自身".length);
+  if (rest.length === 0) return true;
+  return consumeJibunTail(rest);
+}
+
+function consumeJibunTail(rest: string): boolean {
+  let index = 0;
+  while (index < rest.length) {
+    if (rest.startsWith("の中", index)) {
+      index += "の中".length;
+      continue;
+    }
+    if (rest.startsWith("のなか", index)) {
+      index += "のなか".length;
+      continue;
+    }
+    const particle = JIBUN_PARTICLES.find((item) => rest.startsWith(item, index));
+    if (!particle) return false;
+    index += particle.length;
+  }
+  return true;
 }
 
 function unresolved(reason: string, candidates?: EntityCandidate[]): MentionResolution {

@@ -211,6 +211,37 @@ describe("applyUtteranceEvidence", () => {
     });
   });
 
+  it("matches a quote that spans four consecutive segments even on a long transcript", () => {
+    const long = Array.from({ length: 1100 }, (_, index) => ({
+      segmentId: `s${index}`,
+      text: `utt${index} body`,
+      startMs: index * 10,
+    }));
+    long[10] = { segmentId: "s10", text: "alpha", startMs: 100 };
+    long[11] = { segmentId: "s11", text: "bravo", startMs: 110 };
+    long[12] = { segmentId: "s12", text: "charlie", startMs: 120 };
+    long[13] = { segmentId: "s13", text: "delta", startMs: 130 };
+    const started = Date.now();
+    const result = run(
+      [
+        relation("r-span", { segmentId: "s10", quote: "alpha bravo charlie delta" }),
+        relation("r-miss", { segmentId: "s20", quote: "no-such-quote-on-this-transcript" }),
+        relation("r-far", { segmentId: "s0", quote: "utt1099 body" }),
+      ],
+      long,
+    );
+    const elapsed = Date.now() - started;
+    expect(propertiesOf(result, "r-span")).toEqual({
+      segmentId: "s10",
+      quote: "alpha\nbravo\ncharlie\ndelta",
+      startMs: 100,
+      evidenceReasons: "concatenated_segments",
+    });
+    expect(propertiesOf(result, "r-miss")).toBeUndefined();
+    expect(propertiesOf(result, "r-far")).toBeUndefined();
+    expect(elapsed).toBeLessThan(1500);
+  });
+
   it("matches a quote that spans four consecutive segments from the named start", () => {
     const four = [
       { segmentId: "s0", text: "alpha", startMs: 0 },

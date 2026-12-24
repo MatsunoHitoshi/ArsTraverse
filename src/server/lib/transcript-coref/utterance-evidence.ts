@@ -1,4 +1,4 @@
-import { findQuoteOffsetLoose } from "./quote-offset";
+import { findAllQuoteOffsetsLoose, findQuoteOffsetLoose } from "./quote-offset";
 import type { PlainTextGraph } from "./schema";
 
 const SEGMENT_MARKER = /\[seg:([^\]]+)\]/g;
@@ -84,6 +84,20 @@ type SegmentPiece = {
   textEnd: number;
 };
 
+type JoinedTranscript = {
+  text: string;
+  pieces: SegmentPiece[];
+};
+
+type ConcatenatedHit = {
+  evidence: EvidenceHit;
+  key: string;
+  first: number;
+  last: number;
+  startOffset: number;
+  endOffset: number;
+};
+
 /** 重ね合わせがプレーンテキスト抽出へ渡す本文。各行の先頭が発話の印。 */
 export function transcriptWithSegmentMarkers(segments: readonly { segmentId: string; text: string }[]): string {
   return segments.map((segment) => `[seg:${segment.segmentId}]\n${segment.text}`).join("\n");
@@ -117,10 +131,11 @@ export function applyUtteranceEvidence(
   const invalidIds: string[] = [];
   const reasonCounts = new Map<UtteranceEvidenceReason, number>();
   const adjustments: UtteranceEvidenceAdjustment[] = [];
+  const joined = joinSegments(segments);
   const relationships = stripped.relationships.map((relation) => {
     const properties = { ...(relation.properties ?? {}) };
     const requestedSegmentId = stringProperty(properties.segmentId) ?? stringProperty(properties.segment_id);
-    const checked = resolveEvidence(properties, segments, mode);
+    const checked = resolveEvidence(properties, segments, mode, joined);
     delete properties.segmentId;
     delete properties.segment_id;
     delete properties.quote;
@@ -199,8 +214,9 @@ export function evaluateUtteranceEvidence(
   const counts = new Map<UtteranceEvidenceReason | UtteranceEvidenceMatchReason, number>();
   let validated = 0;
   let invalid = 0;
+  const joined = joinSegments(segments);
   for (const relation of relations) {
-    const decision = resolveEvidence(relation.properties, segments, mode);
+    const decision = resolveEvidence(relation.properties, segments, mode, joined);
     if (decision.evidence) {
       validated += 1;
       for (const reason of decision.matchReasons) increment(counts, reason);
@@ -253,6 +269,7 @@ function resolveEvidence(
   properties: Record<string, unknown>,
   segments: readonly UtteranceEvidenceSegment[],
   mode: UtteranceEvidenceMode,
+  joined: JoinedTranscript,
 ): EvidenceDecision {
   const segmentId = stringProperty(properties.segmentId) ?? stringProperty(properties.segment_id);
   const rawQuote = typeof properties.quote === "string" ? properties.quote.trim() : "";
@@ -270,7 +287,7 @@ function resolveEvidence(
   if (direct) return accepted(direct, matchReasons(markerStripped));
   if (mode === "strict") return rejected("quote_not_found");
 
-  const candidates = windowCandidates(segments, anchorIndex, quote);
+  const candidates = windowCandidates(segments, anchorIndex, quote, joined);
   const winner = candidates[0];
   if (!winner) return rejected("quote_not_found");
   if (candidates.length > 1 && quoteCharCount(quote) <= AMBIGUOUS_SHORT_QUOTE_CHARS) {
@@ -290,6 +307,7 @@ function windowCandidates(
   segments: readonly UtteranceEvidenceSegment[],
   anchorIndex: number,
   quote: string,
+  joined: JoinedTranscript,
 ): WindowCandidate[] {
   const byKey = new Map<string, WindowCandidate>();
   const add = (candidate: WindowCandidate) => {
@@ -302,10 +320,8 @@ function windowCandidates(
     if (!matched) continue;
     add({ evidence: matched, kind: "neighbor_segment", key: `${index}:${index}` });
   }
-  for (const span of concatenatedSpans(segments, anchorIndex)) {
-    const matched = matchJoined(span.parts, quote, span.startIndex);
-    if (!matched) continue;
-    add({ evidence: matched.evidence, kind: "concatenated_segments", key: matched.key });
+  for (const hit of concatenatedHits(joined, anchorIndex, quote)) {
+    add({ evidence: hit.evidence, kind: "concatenated_segments", key: hit.key });
   }
   return [...byKey.values()];
 }
@@ -336,40 +352,7 @@ function matchInSegment(segment: UtteranceEvidenceSegment, quote: string): Evide
   };
 }
 
-function matchJoined(
-  segments: readonly UtteranceEvidenceSegment[],
-  quote: string,
-  absoluteStart: number,
-): { evidence: EvidenceHit; key: string } | null {
-  const joined = joinSegments(segments);
-  const span = findQuoteOffsetLoose(joined.text, quote);
-  if (!span) return null;
-  let start: UtteranceEvidenceSegment | undefined;
-  let covered = 0;
-  let first = -1;
-  let last = -1;
-  for (let index = 0; index < joined.pieces.length; index++) {
-    const piece = joined.pieces[index];
-    if (!piece) continue;
-    const overlaps = span.startOffset < piece.textEnd && span.endOffset > piece.textStart;
-    if (!overlaps) continue;
-    if (first < 0) first = index;
-    last = index;
-    covered += 1;
-    start ??= piece.segment;
-  }
-  if (!start || covered < 2 || first < 0 || last < 0) return null;
-  return {
-    evidence: {
-      segmentId: start.segmentId,
-      quote: joined.text.slice(span.startOffset, span.endOffset),
-      startMs: start.startMs,
-    },
-    key: `${absoluteStart + first}:${absoluteStart + last}`,
-  };
-}
-
-function joinSegments(segments: readonly UtteranceEvidenceSegment[]): { text: string; pieces: SegmentPiece[] } {
+function joinSegments(segments: readonly UtteranceEvidenceSegment[]): JoinedTranscript {
   let text = "";
   const pieces: SegmentPiece[] = [];
   for (const segment of segments) {
@@ -379,6 +362,153 @@ function joinSegments(segments: readonly UtteranceEvidenceSegment[]): { text: st
     pieces.push({ segment, textStart, textEnd: text.length });
   }
   return { text, pieces };
+}
+
+/**
+ * 連結本文を一度だけ組み立て、quote の出現位置から複数発話の候補を作る。
+ * 前後窓に収まる範囲と、アンカーを含む範囲だけを残す。
+ * 各連続範囲では、その範囲で最初に現れる一致だけを候補にする。
+ */
+function concatenatedHits(joined: JoinedTranscript, anchorIndex: number, quote: string): ConcatenatedHit[] {
+  const occurrences = collectConcatenatedOccurrences(joined, quote);
+  const hits: ConcatenatedHit[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < occurrences.length; index++) {
+    const occurrence = occurrences[index];
+    if (!occurrence) continue;
+    if (!concatenatedOccurrenceReachable(occurrences, index, anchorIndex, joined.pieces.length)) continue;
+    if (seen.has(occurrence.key)) continue;
+    seen.add(occurrence.key);
+    hits.push(occurrence);
+  }
+  hits.sort((a, b) => compareConcatenatedHits(a, b, anchorIndex, joined.pieces.length));
+  return hits;
+}
+
+function collectConcatenatedOccurrences(joined: JoinedTranscript, quote: string): ConcatenatedHit[] {
+  const hits: ConcatenatedHit[] = [];
+  for (const span of findAllQuoteOffsetsLoose(joined.text, quote)) {
+    const overlap = overlappingPieces(joined.pieces, span.startOffset, span.endOffset);
+    if (!overlap || overlap.last - overlap.first + 1 < 2) continue;
+    const start = joined.pieces[overlap.first]?.segment;
+    if (!start) continue;
+    hits.push({
+      evidence: {
+        segmentId: start.segmentId,
+        quote: joined.text.slice(span.startOffset, span.endOffset),
+        startMs: start.startMs,
+      },
+      key: `${overlap.first}:${overlap.last}`,
+      first: overlap.first,
+      last: overlap.last,
+      startOffset: span.startOffset,
+      endOffset: span.endOffset,
+    });
+  }
+  return hits;
+}
+
+function concatenatedOccurrenceReachable(
+  occurrences: readonly ConcatenatedHit[],
+  index: number,
+  anchorIndex: number,
+  segmentCount: number,
+): boolean {
+  const occurrence = occurrences[index];
+  if (!occurrence) return false;
+  if (!isFirstOccurrenceInRange(occurrences, index, occurrence.first, occurrence.last)) return false;
+  const windowFrom = Math.max(0, anchorIndex - UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
+  const windowTo = Math.min(segmentCount - 1, anchorIndex + UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
+  if (occurrence.first >= windowFrom && occurrence.last <= windowTo) return true;
+  const spanStart = Math.min(anchorIndex, occurrence.first);
+  const spanEnd = Math.max(anchorIndex, occurrence.last);
+  return isFirstOccurrenceInRange(occurrences, index, spanStart, spanEnd);
+}
+
+function isFirstOccurrenceInRange(
+  occurrences: readonly ConcatenatedHit[],
+  index: number,
+  start: number,
+  end: number,
+): boolean {
+  const occurrence = occurrences[index];
+  if (!occurrence) return false;
+  for (let previous = 0; previous < index; previous++) {
+    const earlier = occurrences[previous];
+    if (!earlier) continue;
+    if (earlier.first >= start && earlier.last <= end && earlier.startOffset < occurrence.startOffset) return false;
+  }
+  return true;
+}
+
+function compareConcatenatedHits(
+  a: ConcatenatedHit,
+  b: ConcatenatedHit,
+  anchorIndex: number,
+  segmentCount: number,
+): number {
+  const aSpan = discoveringSpan(a, anchorIndex, segmentCount);
+  const bSpan = discoveringSpan(b, anchorIndex, segmentCount);
+  return (
+    aSpan.length - bSpan.length ||
+    aSpan.maxDistance - bSpan.maxDistance ||
+    aSpan.startIndex - bSpan.startIndex ||
+    a.first - b.first
+  );
+}
+
+function discoveringSpan(
+  hit: ConcatenatedHit,
+  anchorIndex: number,
+  segmentCount: number,
+): { length: number; maxDistance: number; startIndex: number } {
+  const windowFrom = Math.max(0, anchorIndex - UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
+  const windowTo = Math.min(segmentCount - 1, anchorIndex + UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
+  const inWindow = hit.first >= windowFrom && hit.last <= windowTo;
+  const startIndex = inWindow ? hit.first : Math.min(anchorIndex, hit.first);
+  const endIndex = inWindow ? hit.last : Math.max(anchorIndex, hit.last);
+  return {
+    length: endIndex - startIndex + 1,
+    maxDistance: Math.max(Math.abs(startIndex - anchorIndex), Math.abs(endIndex - anchorIndex)),
+    startIndex,
+  };
+}
+
+function overlappingPieces(
+  pieces: readonly SegmentPiece[],
+  startOffset: number,
+  endOffset: number,
+): { first: number; last: number } | null {
+  let first = -1;
+  let last = -1;
+  for (let index = 0; index < pieces.length; index++) {
+    const piece = pieces[index];
+    if (!piece) continue;
+    if (startOffset < piece.textEnd && endOffset > piece.textStart) {
+      if (first < 0) first = index;
+      last = index;
+    }
+  }
+  if (first < 0 || last < 0) return null;
+  return { first, last };
+}
+
+/**
+ * 保存済みの発話根拠が、いまの transcript でもまだ成り立つか。
+ * 指定 segment に当たるか、その segment を含む連結本文に quote があればよい。
+ */
+export function storedUtteranceEvidenceHolds(
+  segments: readonly UtteranceEvidenceSegment[],
+  segmentId: string,
+  quote: string,
+  startMs: number,
+): boolean {
+  const index = segments.findIndex((segment) => segment.segmentId === segmentId);
+  const anchor = index >= 0 ? segments[index] : undefined;
+  if (!anchor || anchor.startMs !== startMs) return false;
+  if (findQuoteOffsetLoose(anchor.text, quote)) return true;
+  const joined = joinSegments(segments);
+  return findQuoteOffsetLoose(joined.text, quote) !== null;
 }
 
 /** 距離 d = 1..radius について -d, +d の順。窓の外は飛ばす。 */
@@ -391,55 +521,6 @@ function neighborIndexes(anchorIndex: number, count: number): number[] {
     if (after < count) indexes.push(after);
   }
   return indexes;
-}
-
-/**
- * 長さ 2 以上の連続範囲。
- * 前後窓に収まる範囲に加え、アンカーを含み窓の外へ伸びる範囲も見る。
- * 4 発話以上にまたがる引用は、窓幅だけでは先頭や末尾のアンカーから届かない。
- * 短い範囲、アンカーからの最大距離が小さい範囲、開始が前の範囲、の順。
- */
-function concatenatedSpans(
-  segments: readonly UtteranceEvidenceSegment[],
-  anchorIndex: number,
-): { parts: UtteranceEvidenceSegment[]; startIndex: number }[] {
-  const from = Math.max(0, anchorIndex - UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
-  const to = Math.min(segments.length - 1, anchorIndex + UTTERANCE_EVIDENCE_NEIGHBOR_RADIUS);
-  const spans: {
-    parts: UtteranceEvidenceSegment[];
-    length: number;
-    maxDistance: number;
-    startIndex: number;
-  }[] = [];
-  const seen = new Set<string>();
-  const consider = (start: number, end: number) => {
-    if (end <= start) return;
-    const key = `${start}:${end}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    const parts: UtteranceEvidenceSegment[] = [];
-    for (let index = start; index <= end; index++) {
-      const segment = segments[index];
-      if (segment) parts.push(segment);
-    }
-    if (parts.length < 2) return;
-    spans.push({
-      parts,
-      length: end - start + 1,
-      maxDistance: Math.max(Math.abs(start - anchorIndex), Math.abs(end - anchorIndex)),
-      startIndex: start,
-    });
-  };
-  for (let start = from; start <= to; start++) {
-    for (let end = start + 1; end <= to; end++) consider(start, end);
-  }
-  for (let start = 0; start <= anchorIndex; start++) {
-    for (let end = Math.max(anchorIndex, start + 1); end < segments.length; end++) {
-      consider(start, end);
-    }
-  }
-  spans.sort((a, b) => a.length - b.length || a.maxDistance - b.maxDistance || a.startIndex - b.startIndex);
-  return spans.map((span) => ({ parts: span.parts, startIndex: span.startIndex }));
 }
 
 function lastSegmentIndex(segments: readonly UtteranceEvidenceSegment[], segmentId: string): number {
