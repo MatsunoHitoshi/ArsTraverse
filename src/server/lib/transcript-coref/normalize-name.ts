@@ -1,0 +1,148 @@
+import {
+  type CompiledAffixConfig,
+  compileAffixConfig,
+} from "./affix-config";
+import type { MentionKind } from "./schema";
+
+const LEADING_EDGE = /^[\s"'「」『』“”‘’（）()[\]【】<>＜＞〈〉《》]+/u;
+const TRAILING_EDGE = /[\s"'「」『』“”‘’（）()[\]【】<>＜＞〈〉《》]+$/u;
+const KEY_SEPARATOR = /[\s\u3000\u30fb\u00b7\u2027\u2022\u2219\-‐–—―_./／]+/u;
+const LATIN_OR_DIGIT = /[a-z0-9]/i;
+const ASCII_AFFIX = /^[\u0000-\u007F]+$/u;
+const ASCII_BOUNDARY = /[\s.．]/;
+
+export type NormalizedName = {
+  display: string;
+  key: string;
+  tokens: string[];
+  affixStripped: boolean;
+};
+
+export type PronounClass = "first" | "second";
+
+export function stripEdges(value: string): string {
+  let current = value.normalize("NFKC").trim();
+  let previous = "";
+  while (current !== previous) {
+    previous = current;
+    current = current.replace(LEADING_EDGE, "").replace(TRAILING_EDGE, "").trim();
+  }
+  return current;
+}
+
+function hasAsciiBoundary(value: string, affix: string, side: "prefix" | "suffix"): boolean {
+  if (!ASCII_AFFIX.test(affix)) return true;
+  if (side === "prefix") {
+    const next = value.charAt(affix.length);
+    if (next.length === 0) return false;
+    return ASCII_BOUNDARY.test(next) || !/[A-Za-z]/.test(next);
+  }
+  const index = value.length - affix.length - 1;
+  if (index < 0) return false;
+  const prev = value.charAt(index);
+  return ASCII_BOUNDARY.test(prev) || !/[A-Za-z]/.test(prev);
+}
+
+function stripOneAffix(value: string, compiled: CompiledAffixConfig): string | null {
+  for (const prefix of compiled.prefixes) {
+    if (!value.startsWith(prefix)) continue;
+    if (!hasAsciiBoundary(value, prefix, "prefix")) continue;
+    const stem = value.slice(prefix.length).trimStart();
+    if (stem.length === 0) continue;
+    return stem;
+  }
+  for (const suffix of compiled.suffixes) {
+    if (!value.endsWith(suffix)) continue;
+    if (!hasAsciiBoundary(value, suffix, "suffix")) continue;
+    const stem = value.slice(0, value.length - suffix.length).trimEnd();
+    if (stem.length === 0) continue;
+    return stem;
+  }
+  return null;
+}
+
+export function stripHonorifics(value: string, compiled: CompiledAffixConfig): string {
+  let current = value;
+  const limit = value.length + 1;
+  for (let i = 0; i < limit; i += 1) {
+    const next = stripOneAffix(current, compiled);
+    if (next === null) return current;
+    current = next;
+  }
+  return current;
+}
+
+export function toNameKey(display: string): string {
+  return display.normalize("NFKC").trim().toLowerCase().split(KEY_SEPARATOR).join("");
+}
+
+export function toNameTokens(display: string): string[] {
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const part of display.normalize("NFKC").trim().toLowerCase().split(KEY_SEPARATOR)) {
+    const token = part.trim();
+    if (token.length < 2 || seen.has(token)) continue;
+    seen.add(token);
+    tokens.push(token);
+  }
+  return tokens;
+}
+
+export function normalizeName(
+  raw: string,
+  compiled: CompiledAffixConfig = compileAffixConfig(),
+  options?: { stripAffixes?: boolean },
+): NormalizedName {
+  const edged = stripEdges(raw);
+  const stripAffixes = options?.stripAffixes !== false;
+  const stripped = stripAffixes ? stripHonorifics(edged, compiled) : edged;
+  const display = stripped.trim();
+  return {
+    display,
+    key: toNameKey(display),
+    tokens: toNameTokens(display),
+    affixStripped: toNameKey(edged) !== toNameKey(display),
+  };
+}
+
+export function normalizePronounToken(raw: string): string {
+  return stripEdges(raw).toLowerCase();
+}
+
+export function classifyPronoun(
+  mention: { kind: MentionKind; surface: string },
+  compiled: CompiledAffixConfig,
+): PronounClass | null {
+  if (mention.kind === "pronoun_1st") return "first";
+  if (mention.kind === "pronoun_2nd") return "second";
+  if (mention.kind !== "name") return null;
+  const token = normalizePronounToken(mention.surface);
+  if (compiled.firstPerson.has(token)) return "first";
+  if (compiled.secondPerson.has(token)) return "second";
+  return null;
+}
+
+function containsLatinOrDigit(value: string): boolean {
+  return LATIN_OR_DIGIT.test(value);
+}
+
+/**
+ * 完全一致以外の候補。
+ * 空白を持たない表記（CJK など）は、短い方が長い方の接頭辞であるときだけ。
+ * 空白や中黒で分かれる表記は、言及キーが相手のトークンそのものであるときだけ。
+ * 「john」が「johnson」に吸われる接頭辞一致はしない。
+ */
+export function isPartialNameMatch(
+  mentionKey: string,
+  anchorKey: string,
+  anchorTokens: readonly string[],
+): boolean {
+  if (mentionKey.length < 2 || mentionKey === anchorKey) return false;
+  const cjkPrefix =
+    !containsLatinOrDigit(mentionKey) &&
+    !containsLatinOrDigit(anchorKey) &&
+    anchorKey.length > mentionKey.length &&
+    anchorKey.startsWith(mentionKey);
+  if (cjkPrefix) return true;
+  return anchorTokens.includes(mentionKey);
+}

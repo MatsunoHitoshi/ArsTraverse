@@ -1,0 +1,288 @@
+import { z } from "zod";
+import type { LanguageAffixConfig } from "./affix-config";
+
+/**
+ * PR2 の `kg.extractKGFromTranscript` が使う入力。
+ * この PR では procedure を追加しない。schema を parse すると default が入る。
+ *
+ * `options` を省略したときは内側の default が効くよう、空オブジェクトではなく
+ * 3 フィールドを埋めた値を default にする（zod 3 は default 値を再 parse しない）。
+ */
+export const SpeakerRoleSchema = z.enum(["interviewer", "interviewee", "other"]);
+
+export const TranscriptSpeakerSchema = z.object({
+  speakerId: z.string().min(1),
+  displayName: z.string().optional(),
+  aliases: z.array(z.string()).optional(),
+  role: SpeakerRoleSchema.optional(),
+  nameConfirmed: z.boolean().optional(),
+});
+
+export const TranscriptSegmentSchema = z.object({
+  segmentId: z.string().min(1),
+  speakerId: z.string().min(1),
+  startMs: z.number().int().nonnegative(),
+  endMs: z.number().int().nonnegative(),
+  text: z.string(),
+  isContext: z.boolean().default(false),
+});
+
+export const KnownEntitySchema = z.object({
+  name: z.string().min(1),
+  label: z.string().min(1),
+});
+
+export const HonorificStripModeSchema = z.enum(["llm", "config", "both"]);
+
+export const ExtractKGFromTranscriptOptionsSchema = z.object({
+  resolveSpeakerSelfReference: z.boolean().default(true),
+  emitUnresolved: z.boolean().default(true),
+  honorificStrip: HonorificStripModeSchema.default("both"),
+});
+
+const FILLED_OPTIONS = {
+  resolveSpeakerSelfReference: true,
+  emitUnresolved: true,
+  honorificStrip: "both" as const,
+};
+
+export const ExtractKGFromTranscriptInputSchema = z
+  .object({
+    speakers: z.array(TranscriptSpeakerSchema).min(1),
+    segments: z.array(TranscriptSegmentSchema).min(1),
+    knownEntities: z.array(KnownEntitySchema).optional(),
+    options: ExtractKGFromTranscriptOptionsSchema.default(FILLED_OPTIONS),
+  })
+  .superRefine((value, ctx) => {
+    const speakerIds = new Set(value.speakers.map((speaker) => speaker.speakerId));
+    value.segments.forEach((segment, index) => {
+      if (!speakerIds.has(segment.speakerId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["segments", index, "speakerId"],
+          message: "segment speakerId must be listed in speakers",
+        });
+      }
+      if (segment.endMs < segment.startMs) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["segments", index, "endMs"],
+          message: "endMs must be greater than or equal to startMs",
+        });
+      }
+    });
+  });
+
+export const MentionKindSchema = z.enum([
+  "name",
+  "pronoun_1st",
+  "pronoun_2nd",
+  "pronoun_3rd",
+  "deixis",
+  "description",
+]);
+
+export const MentionSchema = z
+  .object({
+    mentionId: z.string().min(1),
+    segmentId: z.string().min(1),
+    speakerId: z.string().min(1),
+    surface: z.string(),
+    startOffset: z.number().int().nonnegative(),
+    endOffset: z.number().int().nonnegative(),
+    kind: MentionKindSchema,
+    normalizedForm: z.string().optional(),
+    label: z.string().optional(),
+    extractorConfidence: z.number().min(0).max(1).optional(),
+    reflexiveSuspected: z.boolean().optional(),
+  })
+  .superRefine((mention, ctx) => {
+    if (mention.endOffset < mention.startOffset) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["endOffset"],
+        message: "endOffset must be greater than or equal to startOffset",
+      });
+    }
+  });
+
+export const EvidenceSchema = z.object({
+  evidenceId: z.string().min(1),
+  segmentId: z.string().min(1),
+  speakerId: z.string().min(1),
+  startMs: z.number().int().nonnegative(),
+  endMs: z.number().int().nonnegative(),
+  quote: z.string(),
+  startOffset: z.number().int().nonnegative(),
+  endOffset: z.number().int().nonnegative(),
+  mentionIds: z.array(z.string()),
+});
+
+export const RawRelationSchema = z.object({
+  relationId: z.string().min(1),
+  type: z.string().min(1),
+  sourceMentionId: z.string().min(1),
+  targetMentionId: z.string().min(1),
+  evidenceIds: z.array(z.string()),
+});
+
+export const TranscriptExtractionSchema = z.object({
+  rawMentions: z.array(MentionSchema),
+  rawRelations: z.array(RawRelationSchema),
+  evidences: z.array(EvidenceSchema),
+});
+
+export const SpeakerRenameSchema = z.object({
+  displayName: z.string().optional(),
+  aliases: z.array(z.string()).optional(),
+});
+
+export const SpeakerMergeSchema = z.object({
+  intoSpeakerId: z.string().min(1),
+  fromSpeakerIds: z.array(z.string().min(1)),
+});
+
+export const SpeakerSplitPartSchema = z.object({
+  speakerId: z.string().min(1),
+  displayName: z.string().optional(),
+  aliases: z.array(z.string()).optional(),
+  segmentIds: z.array(z.string()),
+});
+
+export const SpeakerSplitSchema = z.object({
+  speakerId: z.string().min(1),
+  parts: z.array(SpeakerSplitPartSchema),
+});
+
+export const ResolveMentionsOverridesSchema = z.object({
+  mentionToEntity: z.record(z.string(), z.string().nullable()).optional(),
+  speakerRenames: z.record(z.string(), SpeakerRenameSchema).optional(),
+  speakerMerges: z.array(SpeakerMergeSchema).optional(),
+  speakerSplits: z.array(SpeakerSplitSchema).optional(),
+});
+
+export const ResolveMentionsInputSchema = z.object({
+  extraction: TranscriptExtractionSchema,
+  speakers: z.array(TranscriptSpeakerSchema).min(1),
+  segments: z.array(TranscriptSegmentSchema),
+  knownEntities: z.array(KnownEntitySchema).optional(),
+  overrides: ResolveMentionsOverridesSchema.optional(),
+  options: ExtractKGFromTranscriptOptionsSchema.optional(),
+});
+
+export const MentionResolutionMethodSchema = z.enum([
+  "speaker_link",
+  "exact",
+  "affix_stripped",
+  "addressee_inferred",
+  "manual",
+  "llm_adjudicated",
+]);
+
+export const MentionResolutionStatusSchema = z.enum(["resolved", "ambiguous", "unresolved"]);
+
+export const EntityCandidateSchema = z.object({
+  entityId: z.string(),
+  name: z.string(),
+  label: z.string(),
+});
+
+export const MentionResolutionSchema = z.object({
+  entityId: z.string().nullable(),
+  status: MentionResolutionStatusSchema,
+  method: MentionResolutionMethodSchema.optional(),
+  confidence: z.number(),
+  reason: z.string(),
+  candidates: z.array(EntityCandidateSchema).optional(),
+});
+
+export const ResolvedEntitySchema = z.object({
+  entityId: z.string(),
+  name: z.string(),
+  label: z.string(),
+  aliases: z.array(z.string()),
+  speakerIds: z.array(z.string()),
+  mentionIds: z.array(z.string()),
+});
+
+export const CorefGraphNodeSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  label: z.string(),
+  properties: z.record(z.string(), z.string()),
+});
+
+export const CorefGraphRelationshipSchema = z.object({
+  id: z.string(),
+  type: z.string(),
+  sourceId: z.string(),
+  targetId: z.string(),
+  properties: z.record(z.string(), z.string()),
+});
+
+export const UnresolvedRelationSchema = z.object({
+  relationId: z.string(),
+  type: z.string(),
+  evidenceIds: z.array(z.string()),
+  endpoints: z.tuple([z.string().nullable(), z.string().nullable()]),
+});
+
+export const TRANSCRIPT_COREF_SCHEMA_VERSION = 2;
+
+export const MentionResolutionResultSchema = z.object({
+  entities: z.array(ResolvedEntitySchema),
+  mentionResolutions: z.record(z.string(), MentionResolutionSchema),
+  graph: z.object({
+    nodes: z.array(CorefGraphNodeSchema),
+    relationships: z.array(CorefGraphRelationshipSchema),
+  }),
+  unresolvedRelations: z.array(UnresolvedRelationSchema),
+  meta: z.object({
+    schemaVersion: z.literal(TRANSCRIPT_COREF_SCHEMA_VERSION),
+  }),
+});
+
+export type SpeakerRole = z.infer<typeof SpeakerRoleSchema>;
+export type TranscriptSpeaker = z.infer<typeof TranscriptSpeakerSchema>;
+export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>;
+export type KnownEntity = z.infer<typeof KnownEntitySchema>;
+export type HonorificStripMode = z.infer<typeof HonorificStripModeSchema>;
+export type ExtractKGFromTranscriptOptions = z.infer<typeof ExtractKGFromTranscriptOptionsSchema>;
+export type ExtractKGFromTranscriptInput = z.infer<typeof ExtractKGFromTranscriptInputSchema>;
+export type MentionKind = z.infer<typeof MentionKindSchema>;
+export type Mention = z.infer<typeof MentionSchema>;
+export type Evidence = z.infer<typeof EvidenceSchema>;
+export type RawRelation = z.infer<typeof RawRelationSchema>;
+export type TranscriptExtraction = z.infer<typeof TranscriptExtractionSchema>;
+export type SpeakerRename = z.infer<typeof SpeakerRenameSchema>;
+export type SpeakerMerge = z.infer<typeof SpeakerMergeSchema>;
+export type SpeakerSplitPart = z.infer<typeof SpeakerSplitPartSchema>;
+export type SpeakerSplit = z.infer<typeof SpeakerSplitSchema>;
+export type ResolveMentionsOverrides = z.infer<typeof ResolveMentionsOverridesSchema>;
+export type MentionResolutionMethod = z.infer<typeof MentionResolutionMethodSchema>;
+export type MentionResolutionStatus = z.infer<typeof MentionResolutionStatusSchema>;
+export type EntityCandidate = z.infer<typeof EntityCandidateSchema>;
+export type MentionResolution = z.infer<typeof MentionResolutionSchema>;
+export type ResolvedEntity = z.infer<typeof ResolvedEntitySchema>;
+export type UnresolvedRelation = z.infer<typeof UnresolvedRelationSchema>;
+export type MentionResolutionResult = z.infer<typeof MentionResolutionResultSchema>;
+
+/**
+ * 純関数の options。procedure 用 schema に無い `affixConfig` はここだけで受け取る。
+ * リスト全体の差し替えであり、語の追加ハードコードではない。
+ */
+export type ResolveMentionsOptions = {
+  resolveSpeakerSelfReference?: boolean;
+  emitUnresolved?: boolean;
+  honorificStrip?: HonorificStripMode;
+  affixConfig?: readonly LanguageAffixConfig[];
+};
+
+export type ResolveMentionsInput = {
+  extraction: TranscriptExtraction;
+  speakers: readonly TranscriptSpeaker[];
+  segments: readonly TranscriptSegment[];
+  knownEntities?: readonly KnownEntity[];
+  overrides?: ResolveMentionsOverrides;
+  options?: ResolveMentionsOptions;
+};
