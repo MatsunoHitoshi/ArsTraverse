@@ -60,7 +60,7 @@ const PropertyValueSchema = z.union([
 ]);
 
 const PropertiesRecordSchema = z
-  .record(PropertyValueSchema)
+  .record(z.string(), PropertyValueSchema)
   .optional()
   .default({});
 
@@ -412,7 +412,7 @@ export const graphEditProposalRouter = createTRPCRouter({
     .input(
       z.object({
         topicSpaceId: z.string(),
-        status: z.nativeEnum(ProposalStatus).optional(),
+        status: z.enum(ProposalStatus).optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -1045,7 +1045,7 @@ export const graphEditProposalRouter = createTRPCRouter({
   listMyProposals: protectedProcedure
     .input(
       z.object({
-        status: z.nativeEnum(ProposalStatus).optional(),
+        status: z.enum(ProposalStatus).optional(),
         limit: z.number().optional().default(10),
       }),
     )

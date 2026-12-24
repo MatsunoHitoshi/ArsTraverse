@@ -69,7 +69,7 @@ export const PublishedNodeMatchSchema = z.object({
   topicSpaceName: z.string().optional(),
   sourceDocumentId: z.string().optional(),
   sourceDocumentName: z.string().optional(),
-  sourceDocumentType: z.nativeEnum(DocumentType).optional(),
+  sourceDocumentType: z.enum(DocumentType).optional(),
 });
 
 export type OcrMetadata = z.infer<typeof OcrMetadataSchema>;

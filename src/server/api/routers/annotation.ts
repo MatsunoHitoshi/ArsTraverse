@@ -523,7 +523,7 @@ export const annotationRouter = createTRPCRouter({
     .input(
       z.object({
         content: TiptapContentSchema.optional(),
-        type: z.nativeEnum(AnnotationType),
+        type: z.enum(AnnotationType),
         targetNodeId: z.string().optional(),
         targetRelationshipId: z.string().optional(),
         parentAnnotationId: z.string().optional(),
@@ -627,7 +627,7 @@ export const annotationRouter = createTRPCRouter({
       z.object({
         annotationId: z.string(),
         content: TiptapContentSchema.optional(),
-        type: z.nativeEnum(AnnotationType).optional(),
+        type: z.enum(AnnotationType).optional(),
         changeReason: z.string().optional(),
       }),
     )

@@ -32,13 +32,13 @@ const MarginSettingsSchema = z.object({
   left: z.number(),
 });
 
-const FontSizeSettingsSchema = z.object({
+const FontSizeSettingsSchema = z.looseObject({
   workspaceTitle: z.number().optional(),
   sectionTitle: z.number().optional(),
   title: z.number().optional(),
   body: z.number().optional(),
   graph: z.number().optional(),
-}).passthrough();
+});
 
 const GraphSizeSettingsSchema = z.object({
   width: z.number(),
@@ -46,7 +46,7 @@ const GraphSizeSettingsSchema = z.object({
   autoFit: z.boolean(),
 });
 
-const PrintLayoutSettingsSchema = z.object({
+const PrintLayoutSettingsSchema = z.looseObject({
   pageSize: PageSizeSettingsSchema,
   margins: MarginSettingsSchema,
   fontSize: FontSizeSettingsSchema,
@@ -61,9 +61,11 @@ const PrintLayoutSettingsSchema = z.object({
   workspaceTitleDisplay: z.enum(["none", "show"]).optional(),
   workspaceTitlePosition: z.object({ x: z.number(), y: z.number() }).optional(),
   workspaceTitleSize: z.object({ width: z.number(), height: z.number() }).optional(),
-  sectionSizes: z.record(z.object({ width: z.number(), height: z.number() })).optional(),
+  sectionSizes: z
+    .record(z.string(), z.object({ width: z.number(), height: z.number() }))
+    .optional(),
   pdfFilename: z.string().optional(),
-}).passthrough();
+});
 
 const GeneratePdfSchema = z.object({
   workspaceId: z.string(),
