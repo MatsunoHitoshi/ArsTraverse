@@ -149,7 +149,11 @@ export type {
   RunExtractKGFromTranscriptOptions,
 } from "./run-transcript-kg";
 export {
+  DEFAULT_READING_MODEL,
+  DEFAULT_READING_REASONING_EFFORT,
   DEFAULT_TRANSCRIPT_COREF_MODEL,
+  defaultReadingModel,
+  defaultReadingReasoningEffort,
   defaultTranscriptCorefModel,
   defaultTranscriptCorefReasoningEffort,
 } from "./transcript-model";
