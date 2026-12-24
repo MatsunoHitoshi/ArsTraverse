@@ -109,6 +109,7 @@ export const PlainTextOverlayWarningSchema = z.object({
           "unknown_segment_id",
           "missing_quote",
           "quote_not_found",
+          "ambiguous_short_quote",
         ]),
         count: z.number().int().nonnegative(),
       }),
