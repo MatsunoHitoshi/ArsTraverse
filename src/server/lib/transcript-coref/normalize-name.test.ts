@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileAffixConfig, DEFAULT_AFFIX_CONFIG } from "./affix-config";
-import { normalizeName } from "./normalize-name";
+import { collapseLongVowels, normalizeName, toReadingKey } from "./normalize-name";
 
 const compiled = compileAffixConfig(DEFAULT_AFFIX_CONFIG);
 
@@ -33,7 +33,12 @@ describe("normalizeName", () => {
     expect(normalizeName("山田 太郎", compiled).key).toBe(
       normalizeName("山田太郎", compiled).key,
     );
-    expect(normalizeName("ジャン・ポール", compiled).key).toBe("ジャンポール");
+    expect(normalizeName("ジャン・ポール", compiled).key).toBe("じゃんぽる");
+    expect(normalizeName("サトウ", compiled).key).toBe(normalizeName("さとう", compiled).key);
+    expect(toReadingKey("おおさか", compiled)).toBe(toReadingKey("おさか", compiled));
+    expect(toReadingKey("オーサカ", compiled)).toBe(toReadingKey("おさか", compiled));
+    expect(collapseLongVowels("えい")).toBe("え");
+    expect(toReadingKey("山田", compiled)).toBe("山田");
     expect(normalizeName("「山田」", compiled).display).toBe("山田");
     expect(normalizeName("ＹＡＭＡＤＡ", compiled).key).toBe("yamada");
   });

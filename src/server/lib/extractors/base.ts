@@ -23,6 +23,11 @@ export type ExtractorOptions = {
   schema?: TransformerSchema;
   additionalPrompt?: string;
   customMappingRules?: CustomMappingRules;
+  /**
+   * 文字起こしの重ね合わせだけが true にする。
+   * 未指定のとき、プロンプトと関係スキーマは従来どおりで、LLM の呼び出し回数も増えない。
+   */
+  utteranceEvidence?: boolean;
 };
 
 export type TransformerSchema = {

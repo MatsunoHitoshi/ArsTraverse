@@ -1,6 +1,12 @@
 export {
   DEFAULT_AFFIX_CONFIG,
+  DEFAULT_COREF_RELATION_TYPES,
+  DEFAULT_PERSON_LABELS,
   compileAffixConfig,
+  compileCorefRelationTypes,
+  compilePersonLabels,
+  isCorefRelationType,
+  isPersonLabel,
 } from "./affix-config";
 export type { CompiledAffixConfig, LanguageAffixConfig } from "./affix-config";
 
@@ -8,11 +14,14 @@ export { buildTranscriptGraph } from "./build-graph";
 
 export {
   classifyPronoun,
+  isListedReferringExpression,
+  isPluralPronoun,
   isPartialNameMatch,
   normalizeName,
   normalizePronounToken,
   stripEdges,
   stripHonorifics,
+  foldKana,
   toNameKey,
   toNameTokens,
 } from "./normalize-name";
@@ -96,3 +105,46 @@ export {
   splitTranscriptIntoWindows,
 } from "./windows";
 export type { TranscriptWindow, TranscriptWindowSegment } from "./windows";
+
+export {
+  DEFAULT_WINDOW_CONCURRENCY,
+  MAX_TRANSCRIPT_WINDOWS,
+  MAX_WINDOW_CONCURRENCY,
+  TranscriptConcurrencyLimitError,
+  TranscriptExtractionWarningSchema,
+  TranscriptWindowLimitError,
+  extractTranscriptMentions,
+  transcriptWindowSystemPrompt,
+} from "./extract-mentions";
+export type {
+  ExtractTranscriptMentionsOptions,
+  TranscriptExtractionWarning,
+  TranscriptMentionExtraction,
+  TranscriptWindowPrompt,
+} from "./extract-mentions";
+
+export { LlmWindowExtractionSchema } from "./llm-window-schema";
+export type {
+  LlmWindowExtraction,
+  TranscriptWindowModelCaller,
+} from "./llm-window-schema";
+
+export { estimatePersonNameReadings } from "./estimate-readings";
+export { createOpenAIWindowCaller } from "./openai-window-caller";
+export { overlayPlainTextGraph, unavailablePlainTextOverlay } from "./overlay-plaintext";
+export type { PlainTextOverlay, PlainTextOverlayReason } from "./overlay-plaintext";
+export { runResolveTranscriptMentions } from "./resolve-transcript-mentions";
+export type { ResolveTranscriptMentionsResult } from "./resolve-transcript-mentions";
+export {
+  ExtractKGFromTranscriptResultSchema,
+  runExtractKGFromTranscript,
+} from "./run-transcript-kg";
+export type {
+  ExtractKGFromTranscriptResult,
+  RunExtractKGFromTranscriptOptions,
+} from "./run-transcript-kg";
+export {
+  DEFAULT_TRANSCRIPT_COREF_MODEL,
+  defaultTranscriptCorefModel,
+  defaultTranscriptCorefReasoningEffort,
+} from "./transcript-model";

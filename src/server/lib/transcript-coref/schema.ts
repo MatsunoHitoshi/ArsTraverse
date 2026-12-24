@@ -6,7 +6,7 @@ import type { LanguageAffixConfig } from "./affix-config";
  * この PR では procedure を追加しない。schema を parse すると default が入る。
  *
  * `options` を省略したときは内側の default が効くよう、空オブジェクトではなく
- * 3 フィールドを埋めた値を default にする（zod 3 は default 値を再 parse しない）。
+ * フィールドを埋めた値を default にする（zod 3 は default 値を再 parse しない）。
  */
 export const SpeakerRoleSchema = z.enum(["interviewer", "interviewee", "other"]);
 
@@ -14,6 +14,8 @@ export const TranscriptSpeakerSchema = z.object({
   speakerId: z.string().min(1),
   displayName: z.string().optional(),
   aliases: z.array(z.string()).optional(),
+  /** 表示名とは別の読み。かなで渡す。漢字の異体は、この読みが一致するときだけ結び付く。 */
+  reading: z.string().optional(),
   role: SpeakerRoleSchema.optional(),
   nameConfirmed: z.boolean().optional(),
 });
@@ -30,6 +32,8 @@ export const TranscriptSegmentSchema = z.object({
 export const KnownEntitySchema = z.object({
   name: z.string().min(1),
   label: z.string().min(1),
+  /** 表示名とは別の読み。かなで渡す。 */
+  reading: z.string().optional(),
 });
 
 export const HonorificStripModeSchema = z.enum(["llm", "config", "both"]);
@@ -38,13 +42,46 @@ export const ExtractKGFromTranscriptOptionsSchema = z.object({
   resolveSpeakerSelfReference: z.boolean().default(true),
   emitUnresolved: z.boolean().default(true),
   honorificStrip: HonorificStripModeSchema.default("both"),
+  /** true のとき、既存のプレーンテキスト抽出の上に解決結果を重ねる。既定は false。 */
+  overlayPlainText: z.boolean().default(false),
+  /**
+   * true のときだけ、重ね合わせ用プレーンテキスト抽出のノード名翻訳をしない。
+   * gpt-6-luna も、翻訳キャッシュの参照と書き込みも呼ばない。
+   * 未指定と false は翻訳する。`overlayPlainText` とは独立で、重ね合わせだけでは翻訳は止まらない。
+   * 翻訳を飛ばしたノードの `properties.name_ja` と `properties.name_en` は抽出器の値のまま。
+   * モデルが返さなかったときは空文字 `""` で、null にはせず、日本語名のコピーもしない。
+   */
+  skipTranslation: z.boolean().default(false),
 });
 
 const FILLED_OPTIONS = {
   resolveSpeakerSelfReference: true,
   emitUnresolved: true,
   honorificStrip: "both" as const,
+  overlayPlainText: false,
+  skipTranslation: false,
 };
+
+export const PlainTextGraphSchema = z.object({
+  nodes: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string(),
+      label: z.string().optional(),
+      type: z.string().optional(),
+      properties: z.record(z.string(), z.unknown()).optional(),
+    }),
+  ),
+  relationships: z.array(
+    z.object({
+      id: z.string().min(1),
+      type: z.string(),
+      sourceId: z.string(),
+      targetId: z.string(),
+      properties: z.record(z.string(), z.unknown()).optional(),
+    }),
+  ),
+});
 
 export const ExtractKGFromTranscriptInputSchema = z
   .object({
@@ -95,6 +132,10 @@ export const MentionSchema = z
     label: z.string().optional(),
     extractorConfidence: z.number().min(0).max(1).optional(),
     reflexiveSuspected: z.boolean().optional(),
+    /** 抽出器が複数形だと判断したとき true。未指定は設定リストで判定する。 */
+    plural: z.boolean().optional(),
+    /** 名前メンションのひらがなの読み。漢字の異体は、この読みが一致するときだけ結び付く。 */
+    reading: z.string().optional(),
   })
   .superRefine((mention, ctx) => {
     if (mention.endOffset < mention.startOffset) {
@@ -168,6 +209,8 @@ export const ResolveMentionsInputSchema = z.object({
   knownEntities: z.array(KnownEntitySchema).optional(),
   overrides: ResolveMentionsOverridesSchema.optional(),
   options: ExtractKGFromTranscriptOptionsSchema.optional(),
+  /** 保存済みのプレーンテキスト抽出。あるときだけ、LLM を呼ばずに重ね合わせをやり直す。 */
+  plainTextGraph: PlainTextGraphSchema.optional(),
 });
 
 export const MentionResolutionMethodSchema = z.enum([
@@ -203,6 +246,8 @@ export const ResolvedEntitySchema = z.object({
   aliases: z.array(z.string()),
   speakerIds: z.array(z.string()),
   mentionIds: z.array(z.string()),
+  /** 照合に使った読み。無いときは null。 */
+  reading: z.string().nullable(),
 });
 
 export const CorefGraphNodeSchema = z.object({
@@ -239,6 +284,17 @@ export const MentionResolutionResultSchema = z.object({
   unresolvedRelations: z.array(UnresolvedRelationSchema),
   meta: z.object({
     schemaVersion: z.literal(TRANSCRIPT_COREF_SCHEMA_VERSION),
+    warnings: z
+      .array(
+        z.object({
+          code: z.literal("same_entity_relation"),
+          windowId: z.string(),
+          detail: z.string(),
+          count: z.number().int().nonnegative(),
+          relationIds: z.array(z.string()),
+        }),
+      )
+      .optional(),
   }),
 });
 
@@ -276,7 +332,13 @@ export type ResolveMentionsOptions = {
   emitUnresolved?: boolean;
   honorificStrip?: HonorificStripMode;
   affixConfig?: readonly LanguageAffixConfig[];
+  /** 話者へ統合してよい knownEntity のラベル。未指定は `DEFAULT_PERSON_LABELS`。 */
+  personLabels?: readonly string[];
+  /** 共参照・同一性の関係型。未指定は `DEFAULT_COREF_RELATION_TYPES`。 */
+  corefRelationTypes?: readonly string[];
 };
+
+export type PlainTextGraph = z.infer<typeof PlainTextGraphSchema>;
 
 export type ResolveMentionsInput = {
   extraction: TranscriptExtraction;
@@ -285,4 +347,5 @@ export type ResolveMentionsInput = {
   knownEntities?: readonly KnownEntity[];
   overrides?: ResolveMentionsOverrides;
   options?: ResolveMentionsOptions;
+  plainTextGraph?: PlainTextGraph;
 };

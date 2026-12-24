@@ -17,7 +17,7 @@ import { resolveLocaleFromHeaders } from "@/server/lib/locale";
 import { getTrpcMessage } from "@/server/lib/i18n/messages";
 import type { Locale } from "i18n/routing";
 
-export const createTRPCContext = async (opts: { headers: Headers }) => {
+export const createTRPCContext = async (opts: { headers: Headers; signal?: AbortSignal }) => {
   const session = await getServerAuthSession();
   const headerLocale = resolveLocaleFromHeaders(opts.headers);
   const sessionLocale = session?.user?.uiLocale;

@@ -7,7 +7,7 @@ import type { MentionKind } from "./schema";
 const LEADING_EDGE = /^[\s"'「」『』“”‘’（）()[\]【】<>＜＞〈〉《》]+/u;
 const TRAILING_EDGE = /[\s"'「」『』“”‘’（）()[\]【】<>＜＞〈〉《》]+$/u;
 const KEY_SEPARATOR = /[\s\u3000\u30fb\u00b7\u2027\u2022\u2219\-‐–—―_./／]+/u;
-const LATIN_OR_DIGIT = /[a-z0-9]/i;
+const LONG_VOWEL = /\u30fc/g;
 const ASCII_AFFIX = /^[\u0000-\u007F]+$/u;
 const ASCII_BOUNDARY = /[\s.．]/;
 
@@ -72,14 +72,88 @@ export function stripHonorifics(value: string, compiled: CompiledAffixConfig): s
   return current;
 }
 
+/** カタカナをひらがなにし、長音記号を除く。漢字はそのまま。 */
+export function foldKana(value: string): string {
+  const nfkc = value.normalize("NFKC").toLowerCase();
+  let folded = "";
+  for (const char of nfkc) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0x30a1 && code <= 0x30f6) {
+      folded += String.fromCodePoint(code - 0x60);
+      continue;
+    }
+    folded += char;
+  }
+  return folded.replace(LONG_VOWEL, "");
+}
+
+const LONG_VOWEL_PAIRS: readonly (readonly [string, string])[] = [
+  ["おお", "お"],
+  ["おう", "お"],
+  ["ええ", "え"],
+  ["えい", "え"],
+  ["いい", "い"],
+  ["うう", "う"],
+];
+
+/** ひらがなの長音を一音に畳む。漢字はそのまま。比較専用で、表示名は変えない。 */
+export function collapseLongVowels(value: string): string {
+  let current = value;
+  let previous = "";
+  while (current !== previous) {
+    previous = current;
+    for (const [from, to] of LONG_VOWEL_PAIRS) {
+      current = current.split(from).join(to);
+    }
+  }
+  return current;
+}
+
 export function toNameKey(display: string): string {
-  return display.normalize("NFKC").trim().toLowerCase().split(KEY_SEPARATOR).join("");
+  return foldKana(display).trim().split(KEY_SEPARATOR).join("");
+}
+
+/** 読みの比較キー。かなを畳み、長音を落とす。 */
+export function toReadingKey(
+  raw: string,
+  compiled: CompiledAffixConfig = compileAffixConfig(),
+  options?: { stripAffixes?: boolean },
+): string {
+  const named = normalizeName(raw, compiled, options);
+  return collapseLongVowels(named.key);
+}
+
+export function isHiraganaKey(value: string): boolean {
+  return /^[\u3041-\u3096]+$/u.test(value);
+}
+
+export function readingEditDistance(left: string, right: string): number {
+  if (left === right) return 0;
+  const a = [...left];
+  const b = [...right];
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, index) => index);
+  const next = new Array<number>(b.length + 1);
+  for (let i = 1; i <= a.length; i += 1) {
+    next[0] = i;
+    const leftChar = a[i - 1];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = leftChar === b[j - 1] ? 0 : 1;
+      const insert = (next[j - 1] ?? 0) + 1;
+      const remove = (prev[j] ?? 0) + 1;
+      const replace = (prev[j - 1] ?? 0) + cost;
+      next[j] = Math.min(insert, remove, replace);
+    }
+    for (let j = 0; j <= b.length; j += 1) prev[j] = next[j] ?? 0;
+  }
+  return prev[b.length] ?? 0;
 }
 
 export function toNameTokens(display: string): string[] {
   const seen = new Set<string>();
   const tokens: string[] = [];
-  for (const part of display.normalize("NFKC").trim().toLowerCase().split(KEY_SEPARATOR)) {
+  for (const part of foldKana(display).trim().split(KEY_SEPARATOR)) {
     const token = part.trim();
     if (token.length < 2 || seen.has(token)) continue;
     seen.add(token);
@@ -122,8 +196,71 @@ export function classifyPronoun(
   return null;
 }
 
-function containsLatinOrDigit(value: string): boolean {
-  return LATIN_OR_DIGIT.test(value);
+/**
+ * 複数形の一人称・二人称。`plural` が true、または設定リストの複数形なら true。
+ * 接尾辞は、その人称の語幹に付いているときだけ見る。
+ */
+export function isPluralPronoun(
+  mention: { surface: string; normalizedForm?: string; plural?: boolean },
+  person: PronounClass,
+  compiled: CompiledAffixConfig,
+): boolean {
+  if (mention.plural === true) return true;
+  if (matchesPluralForm(mention.surface, person, compiled)) return true;
+  const normalized = mention.normalizedForm?.trim();
+  return normalized !== undefined && normalized.length > 0 && matchesPluralForm(normalized, person, compiled);
+}
+
+/** 設定リスト上の代名詞・直示。語幹に複数接尾辞が付いた形も含む。 */
+export function isListedReferringExpression(value: string, compiled: CompiledAffixConfig): boolean {
+  const token = normalizePronounToken(value);
+  if (token.length === 0) return false;
+  if (
+    compiled.thirdPerson.has(token) ||
+    compiled.deixis.has(token) ||
+    compiled.firstPerson.has(token) ||
+    compiled.secondPerson.has(token) ||
+    compiled.pluralFirstPerson.has(token) ||
+    compiled.pluralSecondPerson.has(token)
+  ) {
+    return true;
+  }
+  for (const suffix of compiled.pluralSuffixes) {
+    if (!token.endsWith(suffix)) continue;
+    const stem = token.slice(0, token.length - suffix.length);
+    if (stem.length === 0) continue;
+    if (
+      compiled.thirdPerson.has(stem) ||
+      compiled.firstPerson.has(stem) ||
+      compiled.secondPerson.has(stem)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesPluralForm(raw: string, person: PronounClass, compiled: CompiledAffixConfig): boolean {
+  const token = normalizePronounToken(raw);
+  if (token.length === 0) return false;
+  const listed = person === "first" ? compiled.pluralFirstPerson : compiled.pluralSecondPerson;
+  if (listed.has(token)) return true;
+  const stems = person === "first" ? compiled.firstPerson : compiled.secondPerson;
+  for (const suffix of compiled.pluralSuffixes) {
+    if (!token.endsWith(suffix)) continue;
+    const stem = token.slice(0, token.length - suffix.length);
+    if (stem.length > 0 && stems.has(stem)) return true;
+  }
+  return false;
+}
+
+function isIdeographKey(value: string): boolean {
+  if (value.length === 0) return false;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x3400 || code > 0x9fff) return false;
+  }
+  return true;
 }
 
 /**
@@ -139,8 +276,8 @@ export function isPartialNameMatch(
 ): boolean {
   if (mentionKey.length < 2 || mentionKey === anchorKey) return false;
   const cjkPrefix =
-    !containsLatinOrDigit(mentionKey) &&
-    !containsLatinOrDigit(anchorKey) &&
+    isIdeographKey(mentionKey) &&
+    isIdeographKey(anchorKey) &&
     anchorKey.length > mentionKey.length &&
     anchorKey.startsWith(mentionKey);
   if (cjkPrefix) return true;
