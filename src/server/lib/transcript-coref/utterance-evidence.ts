@@ -93,7 +93,7 @@ export function transcriptWithSegmentMarkers(segments: readonly { segmentId: str
  * モデルが返した segmentId と quote を検査する。
  * 拡張照合では、照合の前に quote から `[seg:...]` を外す。
  * 指定 segment に無いときは、距離 1 から半径まで負側、正側の順で前後を見る。
- * それでも無いときは、その窓の中の連続 segment を連結して見る。
+ * それでも無いときは、その窓の中の連続 segment と、アンカーを含むより長い連続範囲を連結して見る。
  * 連結で見つかったときは、重なりの開始 segment に segmentId を付け替える。
  * 指定 segment 自身に一致するときは、窓内のほかの候補があってもそのまま有効にする。
  * 付け替え先が複数あり、印を外して trim した quote が 4 文字以下のときは付け替えない。
@@ -394,7 +394,9 @@ function neighborIndexes(anchorIndex: number, count: number): number[] {
 }
 
 /**
- * アンカーの前後窓に収まる、長さ 2 以上の連続範囲。
+ * 長さ 2 以上の連続範囲。
+ * 前後窓に収まる範囲に加え、アンカーを含み窓の外へ伸びる範囲も見る。
+ * 4 発話以上にまたがる引用は、窓幅だけでは先頭や末尾のアンカーから届かない。
  * 短い範囲、アンカーからの最大距離が小さい範囲、開始が前の範囲、の順。
  */
 function concatenatedSpans(
@@ -409,20 +411,31 @@ function concatenatedSpans(
     maxDistance: number;
     startIndex: number;
   }[] = [];
+  const seen = new Set<string>();
+  const consider = (start: number, end: number) => {
+    if (end <= start) return;
+    const key = `${start}:${end}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const parts: UtteranceEvidenceSegment[] = [];
+    for (let index = start; index <= end; index++) {
+      const segment = segments[index];
+      if (segment) parts.push(segment);
+    }
+    if (parts.length < 2) return;
+    spans.push({
+      parts,
+      length: end - start + 1,
+      maxDistance: Math.max(Math.abs(start - anchorIndex), Math.abs(end - anchorIndex)),
+      startIndex: start,
+    });
+  };
   for (let start = from; start <= to; start++) {
-    for (let end = start + 1; end <= to; end++) {
-      const parts: UtteranceEvidenceSegment[] = [];
-      for (let index = start; index <= end; index++) {
-        const segment = segments[index];
-        if (segment) parts.push(segment);
-      }
-      if (parts.length < 2) continue;
-      spans.push({
-        parts,
-        length: end - start + 1,
-        maxDistance: Math.max(Math.abs(start - anchorIndex), Math.abs(end - anchorIndex)),
-        startIndex: start,
-      });
+    for (let end = start + 1; end <= to; end++) consider(start, end);
+  }
+  for (let start = 0; start <= anchorIndex; start++) {
+    for (let end = Math.max(anchorIndex, start + 1); end < segments.length; end++) {
+      consider(start, end);
     }
   }
   spans.sort((a, b) => a.length - b.length || a.maxDistance - b.maxDistance || a.startIndex - b.startIndex);

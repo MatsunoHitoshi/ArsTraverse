@@ -511,9 +511,9 @@ describe("extractKGFromTranscript", () => {
     expect(result.mentionResolutions[honorific.mentionId]?.entityId).toBe(speakerEntityId("s-yamada"));
     expect(result.mentionResolutions[plain.mentionId]?.entityId).toBe(speakerEntityId("s-yamada"));
     expect(result.mentionResolutions[self.mentionId]).toMatchObject({
-      entityId: speakerEntityId("s-yamada"),
-      status: "resolved",
-      method: "speaker_link",
+      entityId: null,
+      status: "unresolved",
+      reason: "reflexive_pronoun",
     });
     expect(result.mentionResolutions[you.mentionId]).toMatchObject({
       entityId: speakerEntityId("s-tanaka"),
@@ -527,14 +527,12 @@ describe("extractKGFromTranscript", () => {
     expect(names).not.toContain("あなた");
     expect(names).not.toContain("佐藤");
     expect(names).not.toContain("山田さん");
-    expect(result.graph.relationships).toEqual([
+    expect(result.graph.relationships).toEqual([]);
+    expect(result.unresolvedRelations).toEqual([
       expect.objectContaining({
         type: "WORKS_AT",
-        sourceId: speakerEntityId("s-yamada"),
-        targetId: nameEntityId("Organization", toNameKey("研究室")),
+        endpoints: [null, nameEntityId("Organization", toNameKey("研究室"))],
       }),
-    ]);
-    expect(result.unresolvedRelations).toEqual([
       expect.objectContaining({
         type: "ABOUT",
         endpoints: [null, speakerEntityId("s-yamada")],
@@ -595,7 +593,7 @@ describe("extractKGFromTranscript", () => {
     expect(resolved.unresolvedRelations).toEqual([
       expect.objectContaining({
         type: "WORKS_AT",
-        endpoints: [speakerEntityId("s-yamada"), null],
+        endpoints: [null, null],
       }),
     ]);
     expect(resolved.meta).toEqual({ schemaVersion: 2 });

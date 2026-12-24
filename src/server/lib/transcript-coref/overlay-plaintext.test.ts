@@ -369,6 +369,49 @@ describe("overlayPlainTextGraph", () => {
     expect(near.pending[0]).toMatchObject({ reason: "reading_near" });
   });
 
+  it("does not merge a person into a place or organization by a reading prefix", () => {
+    const house = entity({
+      entityId: "entity:known:Place:さとうはうす",
+      name: "佐藤ハウス",
+      label: "Place",
+      reading: "さとうはうす",
+    });
+    const org = entity({
+      entityId: "entity:known:Organization:さとうしょうかい",
+      name: "佐藤商会",
+      label: "Organization",
+      reading: "さとうしょうかい",
+    });
+    const person = entity({
+      entityId: "entity:known:Person:さとう",
+      name: "佐藤",
+      label: "Person",
+      reading: "さとうたろう",
+    });
+    const mixed = run({
+      entities: [house, org],
+      graph: {
+        nodes: [{ id: "n-person", name: "山田さん", label: "Person", properties: { reading: "さとう" } }],
+        relationships: [],
+      },
+    });
+    expect(mixed.mappings).toEqual([]);
+    expect(mixed.unmatched.map((item) => item.plainNodeId)).toEqual(["n-person"]);
+
+    const sameType = run({
+      entities: [person],
+      graph: {
+        nodes: [{ id: "n-person", name: "山田さん", label: "Person", properties: { reading: "さとう" } }],
+        relationships: [],
+      },
+    });
+    expect(sameType.mappings[0]).toMatchObject({
+      entityId: person.entityId,
+      reason: "reading_match",
+      reading: "さとう",
+    });
+  });
+
   it("records why utterance evidence was rejected and accepts a quote that differs by punctuation", () => {
     const segments = [segment("seg", "s1", "僕は、山田です。", 1200, 2000)];
     const person = { id: "n1", name: "山田", label: "Person" };
@@ -967,6 +1010,70 @@ describe("overlay reapplication", () => {
       plainTextGraph: extracted.plainTextOverlay?.sourceGraph,
     });
     expect(again.plainTextOverlay).toEqual(extracted.plainTextOverlay);
+  });
+
+  it("keeps validated utterance evidence and reasons when mentions are resolved again", () => {
+    const segments = [
+      segment("s0", "s-sato", "佐藤さんは", 0, 1000),
+      segment("s1", "s-sato", "佐藤ハウスの", 1000, 2000),
+      segment("s2", "s-sato", "前にいて", 2000, 3000),
+      segment("s3", "s-sato", "手を振った", 3000, 4000),
+      segment("s4", "s-sato", "そのあと帰った", 4000, 5000),
+    ];
+    const source: PlainTextGraph = {
+      nodes: [
+        { id: "n-person", name: "佐藤", label: "Person" },
+        { id: "n-place", name: "佐藤ハウス", label: "Place" },
+      ],
+      relationships: [
+        {
+          id: "r-near",
+          type: "AT",
+          sourceId: "n-person",
+          targetId: "n-place",
+          properties: { segmentId: "s0", quote: "佐藤ハウスの" },
+        },
+        {
+          id: "r-span",
+          type: "AT",
+          sourceId: "n-person",
+          targetId: "n-place",
+          properties: { segmentId: "s0", quote: "佐藤さんは佐藤ハウスの前にいて手を振った" },
+        },
+      ],
+    };
+    const first = runResolveTranscriptMentions({
+      extraction: { rawMentions: [], rawRelations: [], evidences: [] },
+      speakers: [{ speakerId: "s-sato", displayName: "佐藤" }],
+      segments,
+      plainTextGraph: source,
+    });
+    expect(first.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-near")?.properties).toMatchObject({
+      segmentId: "s1",
+      quote: "佐藤ハウスの",
+      evidenceReasons: "neighbor_segment",
+    });
+    expect(first.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-span")?.properties).toMatchObject({
+      segmentId: "s0",
+      evidenceReasons: "concatenated_segments",
+    });
+    expect(String(first.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-span")?.properties?.quote)).toContain(
+      "手を振った",
+    );
+
+    const again = runResolveTranscriptMentions({
+      extraction: { rawMentions: [], rawRelations: [], evidences: [] },
+      speakers: [{ speakerId: "s-sato", displayName: "佐藤" }],
+      segments,
+      plainTextGraph: first.plainTextOverlay?.sourceGraph,
+    });
+    expect(again.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-near")?.properties).toEqual(
+      first.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-near")?.properties,
+    );
+    expect(again.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-span")?.properties).toEqual(
+      first.plainTextOverlay?.sourceGraph.relationships.find((relation) => relation.id === "r-span")?.properties,
+    );
+    expect(again.plainTextOverlay?.warnings.filter((warning) => warning.code === "invalid_relation_evidence")).toEqual([]);
   });
 
   it("persists an estimated reading and reuses it without calling the estimator again", async () => {
