@@ -847,7 +847,9 @@ const createHandlerForTopicSpace = (
         z.boolean(),
         z.null(),
       ]);
-      const propertiesRecordSchema = z.record(propertyValueSchema).optional();
+      const propertiesRecordSchema = z
+        .record(z.string(), propertyValueSchema)
+        .optional();
 
       // ---------------------------------------------------------
       // グラフ編集（ドラフト）基本操作ツール群

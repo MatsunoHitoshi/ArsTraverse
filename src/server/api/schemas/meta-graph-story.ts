@@ -9,6 +9,7 @@ const MetaGraphFrontendSchema = z.object({
       name: z.string(),
       label: z.string(),
       properties: z.record(
+        z.string(),
         z.union([z.string(), z.number(), z.boolean(), z.null()]),
       ),
       topicSpaceId: z.string().optional(),
@@ -20,6 +21,7 @@ const MetaGraphFrontendSchema = z.object({
       id: z.string(),
       type: z.string(),
       properties: z.record(
+        z.string(),
         z.union([z.string(), z.number(), z.boolean(), z.null()]),
       ),
       sourceId: z.string(),
@@ -70,7 +72,7 @@ export const MetaGraphStoryDataSchema = z.object({
             id: z.string(),
             name: z.string(),
             label: z.string(),
-            properties: z.record(z.any()).optional(),
+            properties: z.record(z.string(), z.any()).optional(),
           }),
         )
         .optional(),
@@ -82,7 +84,7 @@ export const MetaGraphStoryDataSchema = z.object({
             targetId: z.string(),
             targetName: z.string(),
             type: z.string(),
-            properties: z.record(z.any()).optional(),
+            properties: z.record(z.string(), z.any()).optional(),
           }),
         )
         .optional(),

@@ -32,12 +32,7 @@ type TopicSpaceCreateModalProps = {
   setIsOpen: React.Dispatch<React.SetStateAction<boolean>>;
 };
 
-interface TopicSpaceCreateForm {
-  name: string;
-  description?: string;
-  image?: string;
-  documentId: string;
-}
+type TopicSpaceCreateForm = z.infer<typeof TopicSpaceCreateSchema>;
 
 export const TopicSpaceCreateModal = ({
   isOpen,

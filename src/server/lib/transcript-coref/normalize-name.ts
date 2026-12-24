@@ -219,6 +219,7 @@ export function isListedReferringExpression(value: string, compiled: CompiledAff
     compiled.thirdPerson.has(token) ||
     compiled.deixis.has(token) ||
     compiled.firstPerson.has(token) ||
+    compiled.singularFirstPerson.has(token) ||
     compiled.secondPerson.has(token) ||
     compiled.pluralFirstPerson.has(token) ||
     compiled.pluralSecondPerson.has(token)

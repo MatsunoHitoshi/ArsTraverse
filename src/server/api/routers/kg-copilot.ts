@@ -1805,7 +1805,8 @@ Community ${idx + 1} (ID: ${c.communityId}):
     .input(
       z.object({
         graphDocument: GraphDocumentFrontendSchema,
-        workspaceContent: z.unknown(), // TipTap JSONContent (doc with content array)
+        // Zod 3 では z.unknown() のキー欠落を受理していた。その入力を維持する。
+        workspaceContent: z.unknown().optional(),
         minCommunitySize: z.number().optional().default(3),
         workspaceId: z.string().optional(),
       }),
@@ -1890,7 +1891,7 @@ Community ${idx + 1} (ID: ${c.communityId}):
               id: z.string(),
               name: z.string(),
               label: z.string(),
-              properties: z.record(z.any()).optional(),
+              properties: z.record(z.string(), z.any()).optional(),
             }),
           )
           .optional(),
@@ -1902,7 +1903,7 @@ Community ${idx + 1} (ID: ${c.communityId}):
               targetId: z.string(),
               targetName: z.string(),
               type: z.string(),
-              properties: z.record(z.any()).optional(),
+              properties: z.record(z.string(), z.any()).optional(),
             }),
           )
           .optional(),
@@ -2309,7 +2310,7 @@ Community ID: ${communityId}
               id: z.string(),
               name: z.string(),
               label: z.string(),
-              properties: z.record(z.any()).optional(),
+              properties: z.record(z.string(), z.any()).optional(),
             }),
           )
           .optional(),
@@ -2321,7 +2322,7 @@ Community ID: ${communityId}
               targetId: z.string(),
               targetName: z.string(),
               type: z.string(),
-              properties: z.record(z.any()).optional(),
+              properties: z.record(z.string(), z.any()).optional(),
             }),
           )
           .optional(),

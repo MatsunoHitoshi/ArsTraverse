@@ -34,11 +34,11 @@ describe("normalizeName", () => {
       normalizeName("山田太郎", compiled).key,
     );
     expect(normalizeName("ジャン・ポール", compiled).key).toBe("じゃんぽる");
-    expect(normalizeName("タツル", compiled).key).toBe(normalizeName("たつる", compiled).key);
-    expect(toReadingKey("おおつき", compiled)).toBe(toReadingKey("おつき", compiled));
-    expect(toReadingKey("オーツキ", compiled)).toBe(toReadingKey("おつき", compiled));
+    expect(normalizeName("サトウ", compiled).key).toBe(normalizeName("さとう", compiled).key);
+    expect(toReadingKey("おおさか", compiled)).toBe(toReadingKey("おさか", compiled));
+    expect(toReadingKey("オーサカ", compiled)).toBe(toReadingKey("おさか", compiled));
     expect(collapseLongVowels("えい")).toBe("え");
-    expect(toReadingKey("大月", compiled)).toBe("大月");
+    expect(toReadingKey("山田", compiled)).toBe("山田");
     expect(normalizeName("「山田」", compiled).display).toBe("山田");
     expect(normalizeName("ＹＡＭＡＤＡ", compiled).key).toBe("yamada");
   });

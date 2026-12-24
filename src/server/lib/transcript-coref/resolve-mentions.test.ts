@@ -255,7 +255,7 @@ describe("resolveMentions speaker readings", () => {
           surface: "僕",
           kind: "pronoun_1st",
           speakerId: "s1",
-          reading: "あかぎひでお",
+          reading: "やまだたろう",
         }),
         mention({
           mentionId: "m-name",
@@ -273,38 +273,38 @@ describe("resolveMentions speaker readings", () => {
 
   it("does not copy another person's reading onto the speaker through a pronoun or a mismatched name", () => {
     const result = run({
-      speakers: [speaker("s1", "タツル・ハタヤマ", ["タツル"])],
-      segments: [segment("seg1", "s1", "僕は大槻です")],
+      speakers: [speaker("s1", "サトウ・ケン", ["サトウ"])],
+      segments: [segment("seg1", "s1", "僕は山田です")],
       mentions: [
         mention({
           mentionId: "m-pro",
           surface: "僕",
           kind: "pronoun_1st",
           speakerId: "s1",
-          reading: "おおつきひでお",
+          reading: "やまだたろう",
         }),
         mention({
           mentionId: "m-other",
-          surface: "大槻",
+          surface: "山田",
           kind: "name",
           speakerId: "s1",
-          reading: "おおつきひでお",
+          reading: "やまだたろう",
           startOffset: 2,
         }),
         mention({
           mentionId: "m-self",
-          surface: "タツル",
+          surface: "サトウ",
           kind: "name",
           speakerId: "s1",
-          reading: "たつる",
+          reading: "さとう",
           startOffset: 0,
         }),
       ],
     });
     const speakerEntity = result.entities.find((item) => item.speakerIds.includes("s1"));
-    expect(speakerEntity?.reading).toBe("たつる");
-    const other = result.entities.find((item) => item.name.includes("大槻"));
-    expect(other?.reading).toBe("おおつきひでお");
+    expect(speakerEntity?.reading).toBe("さとう");
+    const other = result.entities.find((item) => item.name.includes("山田"));
+    expect(other?.reading).toBe("やまだたろう");
     expect(other?.entityId).not.toBe(speakerEntity?.entityId);
   });
 });
@@ -1213,14 +1213,14 @@ describe("resolveMentions name variants", () => {
   it("folds kana and matches a name part without guessing different kanji", () => {
     const kana = run({
       speakers: [speaker("s1", "司会")],
-      segments: [segment("seg1", "s1", "たつるくんが来た")],
-      knownEntities: [{ name: "タツル・ハタヤマ", label: "Person" }],
+      segments: [segment("seg1", "s1", "さとうくんが来た")],
+      knownEntities: [{ name: "サトウ・ケン", label: "Person" }],
       mentions: [
-        mention({ mentionId: "m1", surface: "たつるくん", kind: "name", label: "Person", endOffset: 5 }),
+        mention({ mentionId: "m1", surface: "さとうくん", kind: "name", label: "Person", endOffset: 5 }),
       ],
     });
     expect(kana.mentionResolutions.m1).toMatchObject({
-      entityId: knownEntityId("Person", toNameKey("タツル・ハタヤマ")),
+      entityId: knownEntityId("Person", toNameKey("サトウ・ケン")),
       status: "resolved",
     });
     expect(kana.entities).toHaveLength(1);
@@ -1260,15 +1260,15 @@ describe("resolveMentions name variants", () => {
     expect(sharedReading.mentionResolutions.m1?.status).toBe("ambiguous");
 
     const kanji = run({
-      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
-      segments: [segment("seg1", "s1", "大月さんが来た")],
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "やまだ" }],
+      segments: [segment("seg1", "s1", "山田さんが来た")],
       mentions: [
         mention({
           mentionId: "m1",
-          surface: "大月さん",
+          surface: "山田さん",
           kind: "name",
           label: "Person",
-          reading: "おおつき",
+          reading: "やまだ",
         }),
       ],
     });
@@ -1277,13 +1277,13 @@ describe("resolveMentions name variants", () => {
       status: "resolved",
       reason: "reading_match",
     });
-    expect(kanji.entities[0]?.reading).toBe("おおつき");
-    expect(kanji.graph.nodes[0]?.properties.reading).toBe("おおつき");
+    expect(kanji.entities[0]?.reading).toBe("やまだ");
+    expect(kanji.graph.nodes[0]?.properties.reading).toBe("やまだ");
 
     const droppedVowel = run({
-      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
-      segments: [segment("seg1", "s1", "おつきさん")],
-      mentions: [mention({ mentionId: "m1", surface: "おつきさん", kind: "name", label: "Person" })],
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおさか" }],
+      segments: [segment("seg1", "s1", "おさかさん")],
+      mentions: [mention({ mentionId: "m1", surface: "おさかさん", kind: "name", label: "Person" })],
     });
     expect(droppedVowel.mentionResolutions.m1).toMatchObject({
       entityId: speakerEntityId("s1"),
@@ -1291,22 +1291,22 @@ describe("resolveMentions name variants", () => {
     });
 
     const noReading = run({
-      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
-      segments: [segment("seg1", "s1", "大月さん")],
-      mentions: [mention({ mentionId: "m1", surface: "大月さん", kind: "name", label: "Person" })],
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "やまだ" }],
+      segments: [segment("seg1", "s1", "山田さん")],
+      mentions: [mention({ mentionId: "m1", surface: "山田さん", kind: "name", label: "Person" })],
     });
     expect(noReading.mentionResolutions.m1?.entityId).not.toBe(speakerEntityId("s1"));
 
     const near = run({
-      speakers: [{ speakerId: "s1", displayName: "青木", reading: "おおつき" }],
-      segments: [segment("seg1", "s1", "大月さん")],
+      speakers: [{ speakerId: "s1", displayName: "青木", reading: "やまだ" }],
+      segments: [segment("seg1", "s1", "山田さん")],
       mentions: [
         mention({
           mentionId: "m1",
-          surface: "大月さん",
+          surface: "山田さん",
           kind: "name",
           label: "Person",
-          reading: "おおとき",
+          reading: "やまや",
         }),
       ],
     });

@@ -9,6 +9,7 @@ import { dataDisambiguation } from "@/server/domain/kg/data-disambiguation";
 import type {
   CustomMappingRules,
   Extractor,
+  TransformerSchema,
 } from "@/server/lib/extractors/base";
 import { AssistantsApiExtractor } from "@/server/lib/extractors/assistants";
 import { LangChainExtractor } from "@/server/lib/extractors/langchain";
@@ -37,6 +38,14 @@ import {
   TranscriptConcurrencyLimitError,
   TranscriptWindowLimitError,
 } from "@/server/lib/transcript-coref";
+
+function extractorSchemaFromInput(
+  schema?: { allowedNodes: string[]; allowedRelationships: string[] },
+): TransformerSchema {
+  const allowedNodes = schema?.allowedNodes.filter(Boolean) ?? [];
+  const allowedRelationships = schema?.allowedRelationships.filter(Boolean) ?? [];
+  return { allowedNodes, allowedRelationships };
+}
 
 export const extractionProcedures = {
   finalizeGraph: publicProcedure
@@ -422,16 +431,13 @@ Output:`;
   extractKGFromPlainText: publicProcedure
     .input(ExtractKGFromPlainTextInputSchema)
     .mutation(async ({ input }) => {
-      const { plainText, customMappingRules } = input;
+      const { plainText, customMappingRules, additionalPrompt } = input;
       if (!plainText.trim()) {
         return {
           data: { graph: { nodes: [], relationships: [] }, error: null },
         };
       }
-      const schema = {
-        allowedNodes: [],
-        allowedRelationships: [],
-      };
+      const schema = extractorSchemaFromInput(input.schema);
       const tmpPath = path.join(
         os.tmpdir(),
         `kg-plain-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`,
@@ -443,6 +449,7 @@ Output:`;
           localFilePath: tmpPath,
           isPlaneTextMode: true,
           schema,
+          additionalPrompt,
           customMappingRules,
         });
         if (!nodesAndRelationships) {
@@ -563,13 +570,20 @@ function throwTranscriptProcedureError(error: unknown): never {
 /**
  * プレーンテキストからKGを抽出するサーバ用ヘルパー。
  * generateMetaGraphFromText などから直接呼ぶ。
+ * `options.schema` と `options.additionalPrompt` は、渡したときだけ抽出に使う。未指定は従来どおり制限なし・追加指示なし。
+ * `options.utteranceEvidence` が true のときだけ、関係に発話位置を出させる。未指定は従来のプロンプトとスキーマ。
  * `options.skipTranslation` が true のときだけノード名翻訳をしない。未指定は翻訳する。
  * 通常の文書抽出の呼び出しは第3引数を渡さない。
  */
 export async function runExtractKGFromPlainText(
   plainText: string,
   customMappingRules?: CustomMappingRules,
-  options?: { utteranceEvidence?: boolean; skipTranslation?: boolean },
+  options?: {
+    schema?: { allowedNodes: string[]; allowedRelationships: string[] };
+    additionalPrompt?: string;
+    utteranceEvidence?: boolean;
+    skipTranslation?: boolean;
+  },
 ): Promise<{
   nodes: Array<{
     id: string;
@@ -586,10 +600,7 @@ export async function runExtractKGFromPlainText(
   }>;
 } | null> {
   if (!plainText.trim()) return { nodes: [], relationships: [] };
-  const schema = {
-    allowedNodes: [] as string[],
-    allowedRelationships: [] as string[],
-  };
+  const schema = extractorSchemaFromInput(options?.schema);
   const tmpPath = path.join(
     os.tmpdir(),
     `kg-plain-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`,
@@ -601,6 +612,7 @@ export async function runExtractKGFromPlainText(
       localFilePath: tmpPath,
       isPlaneTextMode: true,
       schema,
+      additionalPrompt: options?.additionalPrompt,
       customMappingRules,
       utteranceEvidence: options?.utteranceEvidence,
     });

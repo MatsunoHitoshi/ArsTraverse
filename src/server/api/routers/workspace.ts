@@ -57,7 +57,7 @@ const CuratorialContextSchema = z
   .object({
     stance: z.string().optional(),
     extractionRules: z
-      .union([z.record(z.unknown()), z.array(z.unknown())])
+      .union([z.record(z.string(), z.unknown()), z.array(z.unknown())])
       .optional(),
     negativeArchive: z.array(z.string()).optional(),
   })
@@ -79,7 +79,7 @@ const UpdateWorkspaceSchema = z.object({
   name: z.string().optional(),
   description: z.string().optional(),
   content: TiptapContentSchema.optional(),
-  status: z.nativeEnum(WorkspaceStatus).optional(),
+  status: z.enum(WorkspaceStatus).optional(),
   referencedTopicSpaceIds: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
   curatorialContext: CuratorialContextSchema.optional(),
@@ -107,14 +107,14 @@ const GraphNodeFrontendSchema = z.object({
   id: z.string(),
   name: z.string(),
   label: z.string(),
-  properties: z.record(z.any()),
+  properties: z.record(z.string(), z.any()),
   topicSpaceId: z.string().optional(),
 });
 
 const GraphRelationshipFrontendSchema = z.object({
   id: z.string().optional().default(""),
   type: z.string().default("related"),
-  properties: z.record(z.any()).optional().default({}),
+  properties: z.record(z.string(), z.any()).optional().default({}),
   sourceId: z.string(),
   targetId: z.string(),
   topicSpaceId: z.string().optional(),
@@ -458,7 +458,7 @@ export const workspaceRouter = createTRPCRouter({
         description: z.string().nullable().optional(),
         content: TiptapContentSchema.optional(),
         curatorialContext: CuratorialContextSchema.optional(),
-        status: z.nativeEnum(WorkspaceStatus).optional(),
+        status: z.enum(WorkspaceStatus).optional(),
         changeDescription: z.string().optional(),
         recordHistory: z.boolean().optional(),
         forceHistory: z.boolean().optional(),
