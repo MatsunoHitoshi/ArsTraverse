@@ -18,9 +18,12 @@ import {
   toReadingKey,
   isHiraganaKey,
 } from "./normalize-name";
-import { findQuoteOffsetLoose } from "./quote-offset";
 import { sanitizeReading } from "./sanitize-mention";
-import { applyUtteranceEvidence } from "./utterance-evidence";
+import {
+  UTTERANCE_EVIDENCE_MATCH_REASONS,
+  applyUtteranceEvidence,
+  storedUtteranceEvidenceHolds,
+} from "./utterance-evidence";
 import { knownEntityId, speakerEntityId } from "./resolve-mentions";
 import type {
   KnownEntity,
@@ -427,6 +430,7 @@ function readingLabelsCompatible(node: PlainNode, entity: ResolvedEntity): boole
 /**
  * 再計算で、すでに照合済みの発話根拠と evidenceReasons を落とさない。
  * 照合済み quote は指定 segment へそのまま当たるため、付け替え理由が消える。
+ * 印を外した記録は、再照合で quote から印が消えていても残す。
  * 複数発話の連結引用は、再照合が外れても保存済み位置がまだ有効なら残す。
  */
 function preserveValidatedUtteranceEvidence(
@@ -461,12 +465,16 @@ function restoredEvidenceProperties(
   const currentQuote = typeof current.quote === "string" ? current.quote.trim() : "";
 
   if (currentSegmentId && currentQuote.length > 0) {
-    if (!previousReasons || stringEvidenceProperty(current.evidenceReasons)) return null;
-    return { ...current, evidenceReasons: previousReasons };
+    if (!previousReasons) return null;
+    const currentReasons = stringEvidenceProperty(current.evidenceReasons);
+    if (!currentReasons) return { ...current, evidenceReasons: previousReasons };
+    const merged = mergeEvidenceReasons(previousReasons, currentReasons);
+    if (merged === currentReasons) return null;
+    return { ...current, evidenceReasons: merged };
   }
 
   if (!previousSegmentId || previousQuote.length === 0 || previousStartMs === null) return null;
-  if (!storedEvidenceHolds(previousSegmentId, previousQuote, previousStartMs, segments)) return null;
+  if (!storedUtteranceEvidenceHolds(segments, previousSegmentId, previousQuote, previousStartMs)) return null;
   return {
     ...current,
     segmentId: previousSegmentId,
@@ -476,26 +484,17 @@ function restoredEvidenceProperties(
   };
 }
 
-function storedEvidenceHolds(
-  segmentId: string,
-  quote: string,
-  startMs: number,
-  segments: readonly TranscriptSegment[],
-): boolean {
-  const index = segments.findIndex((segment) => segment.segmentId === segmentId);
-  const anchor = index >= 0 ? segments[index] : undefined;
-  if (!anchor || anchor.startMs !== startMs) return false;
-  if (findQuoteOffsetLoose(anchor.text, quote)) return true;
-  for (let start = 0; start <= index; start++) {
-    for (let end = Math.max(index, start + 1); end < segments.length; end++) {
-      const joined = segments
-        .slice(start, end + 1)
-        .map((segment) => segment.text)
-        .join("\n");
-      if (findQuoteOffsetLoose(joined, quote)) return true;
-    }
+function mergeEvidenceReasons(previous: string, current: string): string {
+  const present = new Set(
+    [...previous.split(","), ...current.split(",")]
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0),
+  );
+  const ordered: string[] = UTTERANCE_EVIDENCE_MATCH_REASONS.filter((reason) => present.has(reason));
+  for (const reason of present) {
+    if (!ordered.includes(reason)) ordered.push(reason);
   }
-  return false;
+  return ordered.join(",");
 }
 
 function stringEvidenceProperty(value: unknown): string | undefined {

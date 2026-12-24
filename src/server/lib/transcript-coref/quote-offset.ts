@@ -19,6 +19,13 @@ export function findQuoteOffset(
   return pickSpan(spans, hintOffset);
 }
 
+/** 完全一致、無ければ NFKC 一致の位置を、出現順ですべて返す。 */
+export function findAllQuoteOffsets(text: string, quote: string): QuoteOffset[] {
+  if (quote.length === 0) return [];
+  const exact = collectExactSpans(text, quote);
+  return exact.length > 0 ? exact : collectNormalizedSpans(text, quote);
+}
+
 function collectExactSpans(text: string, quote: string): QuoteOffset[] {
   const spans: QuoteOffset[] = [];
   let from = 0;
@@ -91,16 +98,42 @@ const LOOSE_SKIP = /[\s\p{P}]/u;
 export function findQuoteOffsetLoose(text: string, quote: string): QuoteOffset | null {
   const direct = findQuoteOffset(text, quote);
   if (direct) return direct;
+  return collectLooseSpans(text, quote)[0] ?? null;
+}
+
+/**
+ * 厳密一致があればその全位置、無ければ空白と句読点を除いた一致の全位置。
+ * 連結発話の照合で、transcript 全体を一度だけ走査するために使う。
+ */
+export function findAllQuoteOffsetsLoose(text: string, quote: string): QuoteOffset[] {
+  const direct = findAllQuoteOffsets(text, quote);
+  if (direct.length > 0) return direct;
+  return collectLooseSpans(text, quote);
+}
+
+function collectLooseSpans(text: string, quote: string): QuoteOffset[] {
   const textMap = mapSkipped(text);
   const quoteMap = mapSkipped(quote);
-  if (quoteMap.normalized.length < 2) return null;
-  const found = textMap.normalized.indexOf(quoteMap.normalized);
-  if (found < 0) return null;
-  const endIndex = found + quoteMap.normalized.length - 1;
-  const startOffset = textMap.startMap[found];
-  const endOffset = textMap.endMap[endIndex];
-  if (startOffset === undefined || endOffset === undefined) return null;
-  return { startOffset, endOffset };
+  if (quoteMap.normalized.length < 2) return [];
+  const spans: QuoteOffset[] = [];
+  const seen = new Set<string>();
+  let from = 0;
+  while (from <= textMap.normalized.length) {
+    const found = textMap.normalized.indexOf(quoteMap.normalized, from);
+    if (found < 0) break;
+    const endIndex = found + quoteMap.normalized.length - 1;
+    const startOffset = textMap.startMap[found];
+    const endOffset = textMap.endMap[endIndex];
+    if (startOffset !== undefined && endOffset !== undefined) {
+      const key = `${startOffset}:${endOffset}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        spans.push({ startOffset, endOffset });
+      }
+    }
+    from = found + 1;
+  }
+  return spans;
 }
 
 function mapSkipped(text: string): {
