@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { overlayPlainTextGraph } from "./overlay-plaintext";
+import type { LanguageAffixConfig } from "./affix-config";
+import { SPEAKER_UNCONFIRMED_ASSIGNMENT, overlayPlainTextGraph } from "./overlay-plaintext";
 import { runResolveTranscriptMentions } from "./resolve-transcript-mentions";
 import { runExtractKGFromTranscript } from "./run-transcript-kg";
 import {
@@ -9,6 +10,7 @@ import {
   type PlainTextGraph,
   type ResolvedEntity,
   type TranscriptSegment,
+  type TranscriptSpeaker,
 } from "./schema";
 import type { TranscriptWindowModelCaller } from "./llm-window-schema";
 
@@ -46,6 +48,8 @@ function run(args: {
   mentions?: Mention[];
   resolutions?: Record<string, MentionResolution>;
   segments?: TranscriptSegment[];
+  speakers?: readonly TranscriptSpeaker[];
+  affixConfig?: readonly LanguageAffixConfig[];
 }) {
   return overlayPlainTextGraph({
     plainTextGraph: args.graph,
@@ -53,6 +57,8 @@ function run(args: {
     mentions: args.mentions ?? [],
     mentionResolutions: args.resolutions ?? {},
     segments: args.segments ?? [],
+    speakers: args.speakers,
+    affixConfig: args.affixConfig,
   });
 }
 
@@ -463,6 +469,8 @@ describe("overlayPlainTextGraph", () => {
       expect.objectContaining({ id: "r1", sourceId: first.entityId }),
       expect.objectContaining({ id: "r2", sourceId: second.entityId }),
     ]);
+    expect(split.graph.relationships.every((relation) => relation.properties.unconfirmed === undefined)).toBe(true);
+    expect(split.mappings.every((mapping) => mapping.reason === "speaker")).toBe(true);
     expect(split.sourceGraph.nodes.map((node) => node.id)).toEqual(["n-self", "n-place"]);
     expect(split.sourceGraph.relationships[0]?.properties).toMatchObject({
       segmentId: "seg1",
@@ -503,6 +511,335 @@ describe("overlayPlainTextGraph", () => {
       "n-self",
     ]);
     expect(blocked.warnings.some((warning) => warning.code === "invalid_relation_evidence")).toBe(true);
+  });
+});
+
+describe("speaker id fallback for singular first person", () => {
+  const yamada = entity({
+    entityId: "entity:speaker:s-yamada",
+    name: "山田",
+    speakerIds: ["s-yamada"],
+  });
+  const tanaka = entity({
+    entityId: "entity:speaker:s-tanaka",
+    name: "田中",
+    speakerIds: ["s-tanaka"],
+  });
+
+  function pronounRelation(name: string, text: string, segmentId = "seg") {
+    return {
+      nodes: [
+        { id: "n-pronoun", name, label: "Person" },
+        { id: "n-place", name: "研究室", label: "Place" },
+      ],
+      relationships: [
+        {
+          id: "r1",
+          type: "AT",
+          sourceId: "n-pronoun",
+          targetId: "n-place",
+          properties: { segmentId, quote: text },
+        },
+      ],
+    };
+  }
+
+  it.each(["私", "僕", "俺", "わたし", "わたくし", "あたし", "ぼく", "おれ", "I", "me"])(
+    "assigns %s from speakerId when the segment has no same-surface mention",
+    (surface) => {
+      const text = `${surface} left`;
+      const result = run({
+        entities: [yamada],
+        segments: [segment("seg", "s-yamada", text, 0, 1000)],
+        graph: pronounRelation(surface, text),
+      });
+      expect(result.pending).toEqual([]);
+      expect(result.mappings).toEqual([
+        expect.objectContaining({
+          plainNodeId: "n-pronoun",
+          entityId: yamada.entityId,
+          reason: SPEAKER_UNCONFIRMED_ASSIGNMENT,
+          mentionIds: [],
+          segmentIds: ["seg"],
+          relationIds: ["r1"],
+        }),
+      ]);
+      expect(result.graph.relationships[0]).toMatchObject({
+        id: "r1",
+        sourceId: yamada.entityId,
+        targetId: "n-place",
+        properties: { unconfirmed: SPEAKER_UNCONFIRMED_ASSIGNMENT },
+      });
+      expect(result.sourceGraph.relationships[0]?.properties).not.toHaveProperty("unconfirmed");
+    },
+  );
+
+  it("splits one pronoun across speakers and marks both relations unconfirmed", () => {
+    const first = "私は研究室にいます";
+    const second = "私は外にいます";
+    const result = run({
+      entities: [yamada, tanaka],
+      segments: [
+        segment("seg1", "s-yamada", first, 0, 1000),
+        segment("seg2", "s-tanaka", second, 1000, 2000),
+      ],
+      graph: {
+        nodes: [
+          { id: "n-pronoun", name: "私", label: "Person" },
+          { id: "n-place", name: "研究室", label: "Place" },
+        ],
+        relationships: [
+          {
+            id: "r1",
+            type: "AT",
+            sourceId: "n-pronoun",
+            targetId: "n-place",
+            properties: { segmentId: "seg1", quote: first },
+          },
+          {
+            id: "r2",
+            type: "AT",
+            sourceId: "n-pronoun",
+            targetId: "n-place",
+            properties: { segmentId: "seg2", quote: second },
+          },
+        ],
+      },
+    });
+    expect(result.pending).toEqual([]);
+    expect(result.graph.nodes.map((node) => node.id)).not.toContain("n-pronoun");
+    expect(result.mappings).toEqual([
+      expect.objectContaining({
+        entityId: yamada.entityId,
+        reason: SPEAKER_UNCONFIRMED_ASSIGNMENT,
+        mentionIds: [],
+        relationIds: ["r1"],
+      }),
+      expect.objectContaining({
+        entityId: tanaka.entityId,
+        reason: SPEAKER_UNCONFIRMED_ASSIGNMENT,
+        mentionIds: [],
+        relationIds: ["r2"],
+      }),
+    ]);
+    expect(result.graph.relationships.map((relation) => relation.properties.unconfirmed)).toEqual([
+      SPEAKER_UNCONFIRMED_ASSIGNMENT,
+      SPEAKER_UNCONFIRMED_ASSIGNMENT,
+    ]);
+  });
+
+  it("prefers a same-surface mention and marks only the speakerId fallback", () => {
+    const first = "私は研究室にいます";
+    const second = "私は外にいます";
+    const third = "研究室を出た";
+    const result = run({
+      entities: [yamada, tanaka],
+      mentions: [
+        mention({
+          mentionId: "m1",
+          segmentId: "seg1",
+          surface: "私",
+          kind: "pronoun_1st",
+          speakerId: "s-tanaka",
+        }),
+        mention({
+          mentionId: "m2",
+          segmentId: "seg2",
+          surface: "私",
+          kind: "pronoun_1st",
+          speakerId: "s-tanaka",
+        }),
+      ],
+      resolutions: {
+        m1: resolved(tanaka.entityId),
+        m2: resolved(yamada.entityId),
+      },
+      segments: [
+        segment("seg1", "s-yamada", first, 0, 1000),
+        segment("seg2", "s-tanaka", second, 1000, 2000),
+        segment("seg3", "s-yamada", third, 2000, 3000),
+      ],
+      graph: {
+        nodes: [
+          { id: "n-pronoun", name: "私", label: "Person" },
+          { id: "n-place", name: "研究室", label: "Place" },
+        ],
+        relationships: [
+          {
+            id: "r1",
+            type: "AT",
+            sourceId: "n-pronoun",
+            targetId: "n-place",
+            properties: { segmentId: "seg1", quote: first },
+          },
+          {
+            id: "r2",
+            type: "NEAR",
+            sourceId: "n-pronoun",
+            targetId: "n-place",
+            properties: { segmentId: "seg2", quote: second },
+          },
+          {
+            id: "r3",
+            type: "LEFT",
+            sourceId: "n-pronoun",
+            targetId: "n-place",
+            properties: { segmentId: "seg3", quote: third },
+          },
+        ],
+      },
+    });
+    expect(result.pending).toEqual([]);
+    expect(result.mappings).toEqual([
+      expect.objectContaining({
+        entityId: tanaka.entityId,
+        reason: "speaker",
+        mentionIds: ["m1"],
+        relationIds: ["r1"],
+      }),
+      expect.objectContaining({
+        entityId: yamada.entityId,
+        reason: "speaker",
+        mentionIds: ["m2"],
+        relationIds: ["r2"],
+      }),
+      expect.objectContaining({
+        entityId: yamada.entityId,
+        reason: SPEAKER_UNCONFIRMED_ASSIGNMENT,
+        mentionIds: [],
+        segmentIds: ["seg3"],
+        relationIds: ["r3"],
+      }),
+    ]);
+    const byId = new Map(result.graph.relationships.map((relation) => [relation.id, relation]));
+    expect(byId.get("r1")?.sourceId).toBe(tanaka.entityId);
+    expect(byId.get("r1")?.properties.unconfirmed).toBeUndefined();
+    expect(byId.get("r2")?.sourceId).toBe(yamada.entityId);
+    expect(byId.get("r2")?.properties.unconfirmed).toBeUndefined();
+    expect(byId.get("r3")).toMatchObject({
+      sourceId: yamada.entityId,
+      properties: { unconfirmed: SPEAKER_UNCONFIRMED_ASSIGNMENT },
+    });
+  });
+
+  it("does not fall back when the same-surface mention does not resolve", () => {
+    const text = "私は研究室にいます";
+    const result = run({
+      entities: [yamada],
+      mentions: [
+        mention({ mentionId: "m1", segmentId: "seg", surface: "私", kind: "pronoun_1st", speakerId: "s-yamada" }),
+      ],
+      resolutions: {
+        m1: { entityId: null, status: "unresolved", confidence: 0, reason: "low_extractor_confidence" },
+      },
+      segments: [segment("seg", "s-yamada", text, 0, 1000)],
+      graph: pronounRelation("私", text),
+    });
+    expect(result.mappings).toEqual([]);
+    expect(result.pending[0]?.reason).toBe("unresolved_pronoun");
+    expect(result.graph.relationships[0]).toMatchObject({ sourceId: "n-pronoun" });
+    expect(result.graph.relationships[0]?.properties.unconfirmed).toBeUndefined();
+  });
+
+  it.each([
+    ["自分", "自分は研究室にいます"],
+    ["自身", "自身は研究室にいます"],
+    ["私たち", "私たちは研究室にいます"],
+    ["僕ら", "僕らは研究室にいます"],
+    ["we", "we left"],
+    ["あなた", "あなたは研究室にいます"],
+    ["彼", "彼は研究室にいます"],
+  ])("leaves %s unassigned when the segment has a speakerId and no mention", (surface, text) => {
+    const result = run({
+      entities: [yamada],
+      segments: [segment("seg", "s-yamada", text, 0, 1000)],
+      graph: pronounRelation(surface, text),
+    });
+    expect(result.mappings.filter((mapping) => mapping.plainNodeId === "n-pronoun")).toEqual([]);
+    expect(result.graph.relationships[0]).toMatchObject({ sourceId: "n-pronoun" });
+    expect(result.graph.relationships[0]?.properties.unconfirmed).toBeUndefined();
+  });
+
+  it("leaves the relation when the speaker cannot be resolved or the segment is unknown", () => {
+    const text = "私は研究室にいます";
+    const missingSpeaker = run({
+      entities: [yamada],
+      segments: [segment("seg", "s-missing", text, 0, 1000)],
+      graph: pronounRelation("私", text),
+    });
+    expect(missingSpeaker.pending[0]?.reason).toBe("unresolved_pronoun");
+    expect(missingSpeaker.graph.relationships[0]).toMatchObject({ sourceId: "n-pronoun" });
+    expect(missingSpeaker.graph.relationships[0]?.properties.unconfirmed).toBeUndefined();
+
+    const duplicate = entity({
+      entityId: "entity:known:Person:やまだ",
+      name: "山田",
+      speakerIds: ["s-yamada"],
+    });
+    const ambiguous = run({
+      entities: [yamada, duplicate],
+      segments: [segment("seg", "s-yamada", text, 0, 1000)],
+      graph: pronounRelation("私", text),
+    });
+    expect(ambiguous.graph.relationships[0]).toMatchObject({ sourceId: "n-pronoun" });
+    expect(ambiguous.graph.relationships[0]?.properties.unconfirmed).toBeUndefined();
+
+    const noSegment = run({
+      entities: [yamada],
+      segments: [segment("seg", "s-yamada", text, 0, 1000)],
+      graph: {
+        nodes: [
+          { id: "n-pronoun", name: "私", label: "Person" },
+          { id: "n-place", name: "研究室", label: "Place" },
+        ],
+        relationships: [{ id: "r1", type: "AT", sourceId: "n-pronoun", targetId: "n-place" }],
+      },
+    });
+    expect(noSegment.graph.relationships[0]).toMatchObject({ sourceId: "n-pronoun" });
+    expect(noSegment.graph.relationships[0]?.properties.unconfirmed).toBeUndefined();
+  });
+
+  it("resolves a speaker passed on the roster and follows a replaced singular list", () => {
+    const fromRoster = run({
+      speakers: [{ speakerId: "s-yamada", displayName: "山田" }],
+      segments: [segment("seg", "s-yamada", "私は研究室にいます", 0, 1000)],
+      graph: pronounRelation("私", "私は研究室にいます"),
+    });
+    expect(fromRoster.mappings[0]).toMatchObject({
+      entityId: "entity:speaker:s-yamada",
+      reason: SPEAKER_UNCONFIRMED_ASSIGNMENT,
+      mentionIds: [],
+    });
+    expect(fromRoster.graph.relationships[0]?.properties.unconfirmed).toBe(SPEAKER_UNCONFIRMED_ASSIGNMENT);
+
+    const affixConfig: LanguageAffixConfig[] = [
+      {
+        language: "xx",
+        prefixes: [],
+        suffixes: [],
+        firstPerson: ["余", "自分", "私"],
+        secondPerson: [],
+        singularFirstPerson: ["余"],
+      },
+    ];
+    const assigned = run({
+      entities: [yamada],
+      segments: [segment("seg", "s-yamada", "余は研究室にいます", 0, 1000)],
+      affixConfig,
+      graph: pronounRelation("余", "余は研究室にいます"),
+    });
+    expect(assigned.mappings[0]).toMatchObject({
+      entityId: yamada.entityId,
+      reason: SPEAKER_UNCONFIRMED_ASSIGNMENT,
+    });
+    const kept = run({
+      entities: [yamada],
+      segments: [segment("seg", "s-yamada", "私は研究室にいます", 0, 1000)],
+      affixConfig,
+      graph: pronounRelation("私", "私は研究室にいます"),
+    });
+    expect(kept.graph.relationships[0]).toMatchObject({ sourceId: "n-pronoun" });
+    expect(kept.graph.relationships[0]?.properties.unconfirmed).toBeUndefined();
   });
 });
 

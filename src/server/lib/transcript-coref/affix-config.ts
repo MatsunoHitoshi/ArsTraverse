@@ -9,6 +9,12 @@ export type LanguageAffixConfig = {
   suffixes: readonly string[];
   firstPerson: readonly string[];
   secondPerson: readonly string[];
+  /**
+   * 話者 ID へ推定してよい、はっきりした単数の一人称。
+   * 再帰（自分・自身・myself）と複数（私たち・we）は入れない。
+   * 未指定のときは、その推定をしない。
+   */
+  singularFirstPerson?: readonly string[];
   /** 語幹の後ろに付くと複数になる接尾辞。一人称・二人称の語幹に付いたときだけ複数とみなす。 */
   pluralSuffixes?: readonly string[];
   /** 語幹と接尾辞では表せない複数の一人称。 */
@@ -26,6 +32,7 @@ export type CompiledAffixConfig = {
   suffixes: readonly string[];
   firstPerson: ReadonlySet<string>;
   secondPerson: ReadonlySet<string>;
+  singularFirstPerson: ReadonlySet<string>;
   pluralSuffixes: readonly string[];
   pluralFirstPerson: ReadonlySet<string>;
   pluralSecondPerson: ReadonlySet<string>;
@@ -69,6 +76,7 @@ export const DEFAULT_AFFIX_CONFIG: readonly LanguageAffixConfig[] = [
       "僕ら",
       "俺ら",
     ],
+    singularFirstPerson: ["私", "僕", "俺", "わたし", "わたくし", "あたし", "ぼく", "おれ"],
     secondPerson: ["あなた", "君", "きみ", "お前", "おまえ", "あんた", "貴方", "そちら"],
     pluralSuffixes: ["たち", "達", "ら", "ども"],
     pluralFirstPerson: ["我々"],
@@ -81,6 +89,7 @@ export const DEFAULT_AFFIX_CONFIG: readonly LanguageAffixConfig[] = [
     prefixes: ["Mr.", "Mrs.", "Ms.", "Mx.", "Dr.", "Prof.", "Mr", "Mrs", "Ms", "Dr"],
     suffixes: ["Jr.", "Sr.", "Jr", "Sr"],
     firstPerson: ["I", "me", "my", "mine", "myself", "we", "us", "our", "ours", "ourselves"],
+    singularFirstPerson: ["I", "me"],
     secondPerson: ["you", "your", "yours", "yourself", "yourselves"],
     pluralSuffixes: [],
     pluralFirstPerson: ["we", "us", "our", "ours", "ourselves"],
@@ -138,6 +147,12 @@ export function compileAffixConfig(
     firstPerson: new Set(
       uniqueNonEmpty(
         configs.flatMap((config) => config.firstPerson),
+        normalizePronounEntry,
+      ),
+    ),
+    singularFirstPerson: new Set(
+      uniqueNonEmpty(
+        configs.flatMap((config) => config.singularFirstPerson ?? []),
         normalizePronounEntry,
       ),
     ),
