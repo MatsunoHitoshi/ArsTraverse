@@ -13,10 +13,16 @@ import { overlayPlainTextGraph, PlainTextOverlaySchema, unavailablePlainTextOver
 import { transcriptWithSegmentMarkers } from "./utterance-evidence";
 import { resolveMentions } from "./resolve-mentions";
 import {
+  evaluateSpeakerNameConflictsAsync,
+  type SpeakerNameGuardCaller,
+} from "./speaker-name-guard-llm";
+import { previewSpeakerNameClusters } from "./speaker-name-guard";
+import {
   CorefGraphNodeSchema,
   CorefGraphRelationshipSchema,
   MentionResolutionSchema,
   ResolvedEntitySchema,
+  SpeakerNameConflictSchema,
   TRANSCRIPT_COREF_SCHEMA_VERSION,
   TranscriptExtractionSchema,
   UnresolvedRelationSchema,
@@ -24,6 +30,7 @@ import {
   type Mention,
   type MentionResolutionResult,
   type PlainTextGraph,
+  type SpeakerNameConflict,
 } from "./schema";
 import { defaultTranscriptCorefModel } from "./transcript-model";
 
@@ -36,6 +43,8 @@ export type RunExtractKGFromTranscriptOptions = ExtractTranscriptMentionsOptions
   ) => Promise<PlainTextGraph | null>;
   /** 人物ノードの読みをまとめて推定する。再計算では呼ばない。 */
   estimateReadings?: (names: readonly string[]) => Promise<ReadingEstimationResult>;
+  /** 話者名クラスタの同一人物判定。テストでは差し替える。 */
+  callSpeakerNameGuard?: SpeakerNameGuardCaller;
 };
 
 const TranscriptTimingsSchema = z.object({
@@ -56,6 +65,7 @@ export const ExtractKGFromTranscriptResultSchema = z.object({
   }),
   unresolvedRelations: z.array(UnresolvedRelationSchema),
   plainTextOverlay: PlainTextOverlaySchema.optional(),
+  speakerNameConflicts: z.array(SpeakerNameConflictSchema).optional(),
   meta: z.object({
     schemaVersion: z.literal(TRANSCRIPT_COREF_SCHEMA_VERSION),
     model: z.string(),
@@ -94,11 +104,49 @@ export async function runExtractKGFromTranscript(
     signal: options?.signal,
   });
   const corefMs = Date.now() - corefStarted;
+  const preview = previewSpeakerNameClusters({
+    speakers: input.speakers.map((speaker) => ({
+      speakerId: speaker.speakerId,
+      displayName: speaker.displayName,
+      aliases: speaker.aliases ?? [],
+      reading: speaker.reading,
+      nameConfirmed: speaker.nameConfirmed,
+    })),
+    originalSpeakers: input.speakers,
+    segments: input.segments,
+    mentions: extracted.extraction.rawMentions,
+    affixConfig: options?.affixConfig,
+    honorificStrip: input.options?.honorificStrip,
+  });
+  const awaitPlainBeforeGuard =
+    Boolean(plainTextJob) && preview.some((item) => item.clusters.length >= 2 && !item.confirmed);
+  const loadedPlain = awaitPlainBeforeGuard && plainTextJob ? await plainTextJob : undefined;
+  const speakerNameConflicts = await evaluateSpeakerNameConflictsAsync(
+    {
+      speakers: input.speakers.map((speaker) => ({
+        speakerId: speaker.speakerId,
+        displayName: speaker.displayName,
+        aliases: speaker.aliases ?? [],
+        reading: speaker.reading,
+        nameConfirmed: speaker.nameConfirmed,
+      })),
+      originalSpeakers: input.speakers,
+      segments: input.segments,
+      mentions: extracted.extraction.rawMentions,
+      plainTextGraph: loadedPlain?.graph ?? undefined,
+      estimatedReadings: loadedPlain?.estimated.readings,
+      affixConfig: options?.affixConfig,
+      honorificStrip: input.options?.honorificStrip,
+    },
+    { callModel: options?.callSpeakerNameGuard, signal: options?.signal },
+  );
   const resolved: MentionResolutionResult = resolveMentions({
     extraction: extracted.extraction,
     speakers: input.speakers,
     segments: input.segments,
     knownEntities: input.knownEntities,
+    speakerNameConflicts,
+    plainTextGraph: loadedPlain?.graph ?? undefined,
     options: {
       resolveSpeakerSelfReference: input.options?.resolveSpeakerSelfReference,
       emitUnresolved: input.options?.emitUnresolved,
@@ -107,7 +155,14 @@ export async function runExtractKGFromTranscript(
     },
   });
   const overlayOutcome = plainTextJob
-    ? await finishOverlay(input, extracted.extraction.rawMentions, resolved, options, plainTextJob)
+    ? await finishOverlay(
+        input,
+        extracted.extraction.rawMentions,
+        resolved,
+        options,
+        loadedPlain ? Promise.resolve(loadedPlain) : plainTextJob,
+        speakerNameConflicts,
+      )
     : undefined;
   const totalMs = Date.now() - started;
   if (overlayOutcome) {
@@ -122,6 +177,7 @@ export async function runExtractKGFromTranscript(
     graph: resolved.graph,
     unresolvedRelations: resolved.unresolvedRelations,
     ...(overlayOutcome ? { plainTextOverlay: overlayOutcome.overlay } : {}),
+    ...(speakerNameConflicts.length > 0 ? { speakerNameConflicts } : {}),
     meta: {
       schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION,
       model: extracted.model,
@@ -192,6 +248,7 @@ async function finishOverlay(
     estimated: ReadingEstimationResult;
     readingEstimationMs: number;
   }>,
+  speakerNameConflicts: readonly SpeakerNameConflict[],
 ): Promise<{
   overlay: z.infer<typeof PlainTextOverlaySchema>;
   plainTextMs: number;
@@ -221,6 +278,7 @@ async function finishOverlay(
     estimatedReadings: estimated.readings,
     stripSegmentMarkers: true,
     affixConfig: options?.affixConfig,
+    speakerNameConflicts,
   });
   if (estimated.failedNames.length > 0) {
     overlay.warnings.push({
