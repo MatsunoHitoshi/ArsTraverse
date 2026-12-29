@@ -59,6 +59,11 @@ export {
   ResolveMentionsOverridesSchema,
   ResolvedEntitySchema,
   SpeakerMergeSchema,
+  SpeakerNameConflictBasisSchema,
+  SpeakerNameConflictSchema,
+  SpeakerNameConflictStageSchema,
+  SpeakerNameConflictStatusSchema,
+  SpeakerNameConflictVerdictSchema,
   SpeakerRenameSchema,
   SpeakerRoleSchema,
   SpeakerSplitPartSchema,
@@ -88,6 +93,11 @@ export type {
   ResolveMentionsOverrides,
   ResolvedEntity,
   SpeakerMerge,
+  SpeakerNameConflict,
+  SpeakerNameConflictBasis,
+  SpeakerNameConflictStage,
+  SpeakerNameConflictStatus,
+  SpeakerNameConflictVerdict,
   SpeakerRename,
   SpeakerRole,
   SpeakerSplit,
@@ -138,6 +148,17 @@ export {
   unavailablePlainTextOverlay,
 } from "./overlay-plaintext";
 export type { PlainTextOverlay, PlainTextOverlayReason } from "./overlay-plaintext";
+export {
+  applySpeakerNameGuard,
+  evaluateSpeakerNameConflictsSync,
+  guardedSpeakerIds,
+  previewSpeakerNameClusters,
+} from "./speaker-name-guard";
+export {
+  evaluateSpeakerNameConflictsAsync,
+  excerptForSpeaker,
+} from "./speaker-name-guard-llm";
+export type { SpeakerNameGuardCaller, SpeakerNameGuardLlmRequest } from "./speaker-name-guard-llm";
 export { runResolveTranscriptMentions } from "./resolve-transcript-mentions";
 export type { ResolveTranscriptMentionsResult } from "./resolve-transcript-mentions";
 export {

@@ -202,6 +202,29 @@ export const ResolveMentionsOverridesSchema = z.object({
   speakerSplits: z.array(SpeakerSplitSchema).optional(),
 });
 
+export const SpeakerNameConflictStatusSchema = z.enum(["held", "merged_by_context", "confirmed"]);
+
+export const SpeakerNameConflictVerdictSchema = z.enum(["same_person", "different_person", "unknown"]);
+
+export const SpeakerNameConflictStageSchema = z.enum(["confirmed", "context", "llm", "hold"]);
+
+export const SpeakerNameConflictBasisSchema = z.object({
+  stage: SpeakerNameConflictStageSchema,
+  verdict: SpeakerNameConflictVerdictSchema,
+  signals: z.array(z.string()),
+  segmentIds: z.array(z.string()),
+});
+
+export const SpeakerNameConflictSchema = z.object({
+  speakerId: z.string().min(1),
+  entityId: z.string().min(1),
+  candidateNames: z.array(z.string()),
+  clusters: z.array(z.array(z.string())),
+  status: SpeakerNameConflictStatusSchema,
+  guarded: z.boolean(),
+  basis: SpeakerNameConflictBasisSchema,
+});
+
 export const ResolveMentionsInputSchema = z.object({
   extraction: TranscriptExtractionSchema,
   speakers: z.array(TranscriptSpeakerSchema).min(1),
@@ -211,6 +234,11 @@ export const ResolveMentionsInputSchema = z.object({
   options: ExtractKGFromTranscriptOptionsSchema.optional(),
   /** 保存済みのプレーンテキスト抽出。あるときだけ、LLM を呼ばずに重ね合わせをやり直す。 */
   plainTextGraph: PlainTextGraphSchema.optional(),
+  /**
+   * 抽出時の話者名衝突判定。再計算で `merged_by_context` を保つときに渡す。
+   * 省略したとき、未確認でクラスタが 2 つ以上なら安全側で保留する。
+   */
+  speakerNameConflicts: z.array(SpeakerNameConflictSchema).optional(),
 });
 
 export const MentionResolutionMethodSchema = z.enum([
@@ -282,6 +310,8 @@ export const MentionResolutionResultSchema = z.object({
     relationships: z.array(CorefGraphRelationshipSchema),
   }),
   unresolvedRelations: z.array(UnresolvedRelationSchema),
+  /** クラスタが 2 つ以上あった話者だけ。空のときは付けない。 */
+  speakerNameConflicts: z.array(SpeakerNameConflictSchema).optional(),
   meta: z.object({
     schemaVersion: z.literal(TRANSCRIPT_COREF_SCHEMA_VERSION),
     warnings: z
@@ -315,6 +345,11 @@ export type SpeakerMerge = z.infer<typeof SpeakerMergeSchema>;
 export type SpeakerSplitPart = z.infer<typeof SpeakerSplitPartSchema>;
 export type SpeakerSplit = z.infer<typeof SpeakerSplitSchema>;
 export type ResolveMentionsOverrides = z.infer<typeof ResolveMentionsOverridesSchema>;
+export type SpeakerNameConflictStatus = z.infer<typeof SpeakerNameConflictStatusSchema>;
+export type SpeakerNameConflictVerdict = z.infer<typeof SpeakerNameConflictVerdictSchema>;
+export type SpeakerNameConflictStage = z.infer<typeof SpeakerNameConflictStageSchema>;
+export type SpeakerNameConflictBasis = z.infer<typeof SpeakerNameConflictBasisSchema>;
+export type SpeakerNameConflict = z.infer<typeof SpeakerNameConflictSchema>;
 export type MentionResolutionMethod = z.infer<typeof MentionResolutionMethodSchema>;
 export type MentionResolutionStatus = z.infer<typeof MentionResolutionStatusSchema>;
 export type EntityCandidate = z.infer<typeof EntityCandidateSchema>;
@@ -348,4 +383,5 @@ export type ResolveMentionsInput = {
   overrides?: ResolveMentionsOverrides;
   options?: ResolveMentionsOptions;
   plainTextGraph?: PlainTextGraph;
+  speakerNameConflicts?: readonly SpeakerNameConflict[];
 };

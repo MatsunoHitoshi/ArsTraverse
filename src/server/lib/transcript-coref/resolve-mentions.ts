@@ -20,6 +20,11 @@ import {
   toReadingKey,
 } from "./normalize-name";
 import { sanitizeReading } from "./sanitize-mention";
+import {
+  evaluateSpeakerNameConflictsSync,
+  guardedSpeakerIds,
+  type SpeakerNameGuardSpeaker,
+} from "./speaker-name-guard";
 import type {
   EntityCandidate,
   HonorificStripMode,
@@ -31,6 +36,7 @@ import type {
   ResolveMentionsInput,
   ResolveMentionsOverrides,
   ResolvedEntity,
+  SpeakerNameConflict,
   TranscriptSegment,
   TranscriptSpeaker,
 } from "./schema";
@@ -58,12 +64,14 @@ export const RESOLUTION_CONFIDENCE = {
 
 const ADDRESS_SEPARATOR = /^[\s、,，.。！!？?]*$/u;
 
-type MutableSpeaker = {
+export type MutableSpeaker = {
   speakerId: string;
   displayName?: string;
   aliases: string[];
   readings: string[];
   sourceSpeakerIds: string[];
+  nameConfirmed?: boolean;
+  role?: TranscriptSpeaker["role"];
 };
 
 type Anchor = {
@@ -116,6 +124,18 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     input.segments,
     input.overrides,
   );
+  const speakerNameConflicts = evaluateSpeakerNameConflictsSync({
+    speakers: rosterAsGuardSpeakers(roster),
+    originalSpeakers: input.speakers,
+    overrides: input.overrides,
+    segments: input.segments,
+    mentions: mentions,
+    plainTextGraph: input.plainTextGraph,
+    priorConflicts: input.speakerNameConflicts,
+    affixConfig: input.options?.affixConfig,
+    honorificStrip,
+  });
+  applyGuardToRoster(roster, speakerNameConflicts);
 
   const segmentIndex = new Map<string, number>();
   const segmentById = new Map<string, TranscriptSegment>();
@@ -263,6 +283,7 @@ export function resolveMentions(input: ResolveMentionsInput): MentionResolutionR
     mentionResolutions,
     graph: graph.graph,
     unresolvedRelations: graph.unresolvedRelations,
+    ...(speakerNameConflicts.length > 0 ? { speakerNameConflicts } : {}),
     meta: {
       schemaVersion: TRANSCRIPT_COREF_SCHEMA_VERSION,
       ...(sameEntityWarning ? { warnings: [sameEntityWarning] } : {}),
@@ -1260,7 +1281,7 @@ function dedupeMentions(mentions: readonly Mention[]): Mention[] {
   return result;
 }
 
-function applySpeakerOverrides(
+export function applySpeakerOverrides(
   speakers: readonly TranscriptSpeaker[],
   segments: readonly TranscriptSegment[],
   overrides: ResolveMentionsOverrides | undefined,
@@ -1278,6 +1299,8 @@ function applySpeakerOverrides(
       aliases: uniqueStrings(speaker.aliases ?? []),
       readings: uniqueStrings(speaker.reading ? [speaker.reading] : []),
       sourceSpeakerIds: [speaker.speakerId],
+      nameConfirmed: speaker.nameConfirmed,
+      role: speaker.role,
     });
   }
 
@@ -1376,6 +1399,47 @@ function applySpeakerOverrides(
   }
 
   return { roster, segmentSpeaker, canonicalSpeakerId };
+}
+
+export function speakersAfterOverrides(
+  speakers: readonly TranscriptSpeaker[],
+  segments: readonly TranscriptSegment[],
+  overrides: ResolveMentionsOverrides | undefined,
+): TranscriptSpeaker[] {
+  const { roster } = applySpeakerOverrides(speakers, segments, overrides);
+  return [...roster.values()]
+    .sort((a, b) => compareText(a.speakerId, b.speakerId))
+    .map((speaker) => ({
+      speakerId: speaker.speakerId,
+      ...(speaker.displayName !== undefined ? { displayName: speaker.displayName } : {}),
+      aliases: [...speaker.aliases],
+      ...(speaker.readings[0] ? { reading: speaker.readings[0] } : {}),
+      ...(speaker.role !== undefined ? { role: speaker.role } : {}),
+      ...(speaker.nameConfirmed !== undefined ? { nameConfirmed: speaker.nameConfirmed } : {}),
+    }));
+}
+
+function rosterAsGuardSpeakers(roster: ReadonlyMap<string, MutableSpeaker>): SpeakerNameGuardSpeaker[] {
+  return [...roster.values()].map((speaker) => ({
+    speakerId: speaker.speakerId,
+    displayName: speaker.displayName,
+    aliases: speaker.aliases,
+    reading: speaker.readings[0],
+    nameConfirmed: speaker.nameConfirmed,
+  }));
+}
+
+function applyGuardToRoster(
+  roster: Map<string, MutableSpeaker>,
+  conflicts: readonly SpeakerNameConflict[],
+): void {
+  const guarded = guardedSpeakerIds(conflicts);
+  for (const speaker of roster.values()) {
+    if (!guarded.has(speaker.speakerId)) continue;
+    speaker.displayName = speaker.speakerId;
+    speaker.aliases = [];
+    speaker.readings = [];
+  }
 }
 
 function addressForms(name: string, compiled: CompiledAffixConfig): string[] {

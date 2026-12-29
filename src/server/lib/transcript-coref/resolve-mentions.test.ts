@@ -1081,8 +1081,17 @@ describe("resolveMentions plural pronouns and speaker known entities", () => {
       knownEntities: [{ name: "山田", label: "Person" }],
       mentions: [mention({ mentionId: "m1", surface: "山田", kind: "name" })],
     });
-    expect(alias.mentionResolutions.m1?.entityId).toBe(speakerEntityId("s1"));
-    expect(alias.entities.map((entity) => entity.entityId)).toEqual([speakerEntityId("s1")]);
+    expect(alias.mentionResolutions.m1?.entityId).toBe(knownEntityId("Person", "山田"));
+    expect(alias.speakerNameConflicts?.[0]).toMatchObject({ speakerId: "s1", status: "held", guarded: true });
+
+    const confirmedAlias = run({
+      speakers: [{ speakerId: "s1", displayName: "田中", aliases: ["山田"], nameConfirmed: true }],
+      segments: [segment("seg1", "s1", "山田")],
+      knownEntities: [{ name: "山田", label: "Person" }],
+      mentions: [mention({ mentionId: "m1", surface: "山田", kind: "name" })],
+    });
+    expect(confirmedAlias.mentionResolutions.m1?.entityId).toBe(speakerEntityId("s1"));
+    expect(confirmedAlias.entities.map((entity) => entity.entityId)).toEqual([speakerEntityId("s1")]);
   });
 
   it("stays ambiguous when two speakers share the name, and does not fold a non-person label", () => {

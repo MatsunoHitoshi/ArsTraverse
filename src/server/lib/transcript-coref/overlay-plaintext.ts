@@ -25,12 +25,18 @@ import {
   storedUtteranceEvidenceHolds,
 } from "./utterance-evidence";
 import { knownEntityId, speakerEntityId } from "./resolve-mentions";
+import {
+  applySpeakerNameGuard,
+  evaluateSpeakerNameConflictsSync,
+  guardedSpeakerIds,
+} from "./speaker-name-guard";
 import type {
   KnownEntity,
   Mention,
   MentionResolution,
   PlainTextGraph,
   ResolvedEntity,
+  SpeakerNameConflict,
   TranscriptSegment,
   TranscriptSpeaker,
 } from "./schema";
@@ -188,9 +194,35 @@ export function overlayPlainTextGraph(args: {
   /** 抽出へ渡した行頭の印を、ノード名から外す。再計算では sourceGraph が既に外れている。 */
   stripSegmentMarkers?: boolean;
   affixConfig?: readonly LanguageAffixConfig[];
+  /** 抽出または再計算で決めた話者名衝突。省略時はこの関数が同期で判定する。 */
+  speakerNameConflicts?: readonly SpeakerNameConflict[];
 }): PlainTextOverlay {
   const compiled = compileAffixConfig(args.affixConfig);
-  const entities = matchTargets(args.entities, args.speakers ?? [], args.knownEntities ?? [], compiled);
+  const speakerNameConflicts =
+    args.speakerNameConflicts ??
+    evaluateSpeakerNameConflictsSync({
+      speakers: (args.speakers ?? []).map((speaker) => ({
+        speakerId: speaker.speakerId,
+        displayName: speaker.displayName,
+        aliases: speaker.aliases ?? [],
+        reading: speaker.reading,
+        nameConfirmed: speaker.nameConfirmed,
+      })),
+      segments: args.segments,
+      mentions: args.mentions,
+      plainTextGraph: args.plainTextGraph,
+      estimatedReadings: args.estimatedReadings,
+      affixConfig: args.affixConfig,
+    });
+  const guarded = guardedSpeakerIds(speakerNameConflicts);
+  const speakers = applySpeakerNameGuard(
+    (args.speakers ?? []).map((speaker) => ({
+      ...speaker,
+      aliases: speaker.aliases ?? [],
+    })),
+    speakerNameConflicts,
+  );
+  const entities = matchTargets(args.entities, speakers, args.knownEntities ?? [], compiled, guarded);
   const evidence = applyUtteranceEvidence(args.plainTextGraph, args.segments, {
     stripSegmentMarkers: args.stripSegmentMarkers,
   });
@@ -1261,13 +1293,19 @@ function matchTargets(
   speakers: readonly TranscriptSpeaker[],
   knownEntities: readonly KnownEntity[],
   compiled: CompiledAffixConfig,
+  guarded: ReadonlySet<string>,
 ): ResolvedEntity[] {
   const byId = new Map<string, ResolvedEntity>();
   const speakerKeys = new Map<string, Set<string>>();
   for (const speaker of speakers) {
-    const entity = speakerEntity(speaker, compiled);
+    const entity = speakerEntity(speaker, compiled, guarded.has(speaker.speakerId));
     byId.set(entity.entityId, entity);
-    speakerKeys.set(entity.entityId, new Set([...entityNameKeys(entity, compiled), ...entityReadingKeys(entity, compiled)]));
+    speakerKeys.set(
+      entity.entityId,
+      guarded.has(speaker.speakerId)
+        ? new Set()
+        : new Set([...entityNameKeys(entity, compiled), ...entityReadingKeys(entity, compiled)]),
+    );
   }
   const personLabels = compilePersonLabels();
   for (const known of knownEntities) {
@@ -1288,6 +1326,17 @@ function matchTargets(
   }
   for (const entity of resolved) {
     const previous = byId.get(entity.entityId);
+    const speakerId = entity.speakerIds[0] ?? speakerIdFromEntity(entity.entityId);
+    if (speakerId && guarded.has(speakerId)) {
+      byId.set(entity.entityId, {
+        ...entity,
+        name: speakerId,
+        aliases: [],
+        reading: null,
+        speakerIds: entity.speakerIds.length > 0 ? entity.speakerIds : (previous?.speakerIds ?? [speakerId]),
+      });
+      continue;
+    }
     byId.set(entity.entityId, {
       ...entity,
       aliases: unique([...(previous?.aliases ?? []), ...entity.aliases]),
@@ -1298,7 +1347,26 @@ function matchTargets(
   return [...byId.values()];
 }
 
-function speakerEntity(speaker: TranscriptSpeaker, compiled: CompiledAffixConfig): ResolvedEntity {
+function speakerIdFromEntity(entityId: string): string | undefined {
+  return entityId.startsWith("entity:speaker:") ? entityId.slice("entity:speaker:".length) : undefined;
+}
+
+function speakerEntity(
+  speaker: TranscriptSpeaker,
+  compiled: CompiledAffixConfig,
+  guarded: boolean,
+): ResolvedEntity {
+  if (guarded) {
+    return {
+      entityId: speakerEntityId(speaker.speakerId),
+      name: speaker.speakerId,
+      label: "Person",
+      aliases: [],
+      speakerIds: [speaker.speakerId],
+      mentionIds: [],
+      reading: null,
+    };
+  }
   const display = speaker.displayName?.trim();
   const alias = speaker.aliases?.find((item) => item.trim().length > 0);
   const name = display !== undefined && display.length > 0 ? display : (alias ?? speaker.speakerId);
